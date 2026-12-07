@@ -80,7 +80,8 @@ async function load() {
 }
 
 function signInView() {
-  main.innerHTML = '<section class="card"><h1>Sign in to Quiznexa</h1><p>Students use their name-and-roll ID and assigned password. Teachers use their verified account.</p><form class="actions" id="sign-in"><label>Email <input name="email" type="email" autocomplete="email" required></label><label>Password <input name="password" type="password" autocomplete="current-password" minlength="6" required></label><div class="row actions"><button class="primary">Sign in</button></div><p class="actions" id="auth-status" role="status"></p></form></section>';
+  main.innerHTML = '<section class="card"><h1>Sign in to Quiznexa</h1><p>Students use their name-and-roll ID and assigned password. Teachers use their verified account.</p><form class="actions" id="sign-in"><label>Email <input name="email" type="email" autocomplete="email" required></label><label>Password <input name="password" type="password" autocomplete="current-password" minlength="6" required></label><div class="row actions"><button class="primary">Sign in</button><button type="button" id="forgot-password">Request password reset</button></div><p class="actions" id="auth-status" role="status"></p></form></section>';
+  document.querySelector('#forgot-password').onclick = () => route('Password reset');
   document.querySelector('#sign-in').onsubmit = async event => {
     event.preventDefault();
     const form = event.currentTarget;
@@ -385,6 +386,47 @@ function downloadStudentLogins(accounts) {
 }
 
 
+
+function studentPasswordResetView() {
+  main.innerHTML = `<section class="card narrow"><h1>Request password reset</h1>
+    <p>Your password changes only after your teacher approves the request.</p>
+    <form id="student-reset" class="actions">
+      <label>Full name <input name="name" autocomplete="name" maxlength="160" required></label>
+      <label>MAKAUT roll <input name="makautRoll" inputmode="numeric" pattern="[0-9]{1,20}" maxlength="20" required></label>
+      <label>New password <input name="password" type="password" autocomplete="new-password" minlength="12" maxlength="72" required></label>
+      <label>Confirm new password <input name="confirmation" type="password" autocomplete="new-password" minlength="12" maxlength="72" required></label>
+      <div class="row actions"><button class="primary">Send reset request</button><button type="button" onclick="route('Sign in')">Back to sign in</button></div>
+      <p role="status" class="actions"></p>
+    </form></section>`;
+  const form = document.querySelector('#student-reset');
+  const status = form.querySelector('[role="status"]');
+  const button = form.querySelector('button');
+  form.onsubmit = async event => {
+    event.preventDefault();
+    const {name, makautRoll, password, confirmation} = Object.fromEntries(new FormData(form));
+    if (password !== confirmation) {
+      status.textContent = 'Enter the same new password twice.';
+      return;
+    }
+    button.disabled = true;
+    status.textContent = 'Sending request…';
+    try {
+      const response = await fetch(database + '/functions/v1/quiz-password-request', {
+        method: 'POST', headers: {apikey: publicKey, 'Content-Type': 'application/json'},
+        body: JSON.stringify({name, makautRoll, password, confirmation}),
+      });
+      const result = await response.json();
+      if (!response.ok || !result.accepted) throw Error(result.error || 'Could not submit the request.');
+      form.reset();
+      status.textContent = 'If your details match an active account, your teacher will receive the request.';
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      button.disabled = false;
+    }
+  };
+}
+
 function studentAccountsView() {
   if (!teacher) return route('Overview');
   main.innerHTML = `<section class="card">
@@ -392,6 +434,8 @@ function studentAccountsView() {
     <form id="manage-students" class="actions">
       <label>Teacher admin key <input name="key" type="password" autocomplete="off" required></label>
       <label class="actions">Student ID <select name="student"></select></label>
+      <label class="actions">MAKAUT roll <input name="makautRoll" inputmode="numeric" pattern="[0-9]{1,20}" maxlength="20"></label>
+      <button type="button" data-action="set-makaut-roll">Save MAKAUT roll</button>
       <div class="row actions">
         <button type="button" id="copy-student-id">Copy student ID</button>
         <button type="button" data-action="student-password">Download saved password</button>
@@ -403,12 +447,14 @@ function studentAccountsView() {
       <p class="actions" role="status"></p>
       <div id="student-download"></div>
     </form>
+    <section id="teacher-reset-requests" class="actions"><h2>Password reset requests</h2><button type="button" id="refresh-reset-requests">Refresh requests</button><div id="reset-request-list"></div></section>
     <section id="student-performance" class="actions" aria-label="Student exam performance"></section>
     <section id="student-roster" class="actions" aria-label="Student roster"></section>
   </section>`;
   const form = document.querySelector('#manage-students');
   const keyField = form.elements.namedItem('key');
   const select = form.elements.namedItem('student');
+  const makautField = form.elements.namedItem('makautRoll');
   const status = form.querySelector('[role="status"]');
   const download = form.querySelector('#student-download');
   const buttons = [...form.querySelectorAll('[data-action]')];
@@ -446,7 +492,7 @@ function studentAccountsView() {
       const id = event.target.closest('button[data-student]')?.dataset.student;
       if (!id) return;
       select.value = id;
-      updateButtons();
+      select.dispatchEvent(new Event('change'));
       info.scrollIntoView({block: 'nearest'});
     };
   }
@@ -458,6 +504,7 @@ function studentAccountsView() {
       const action = button.dataset.action;
       const allowed = {
         enroll: students.some(student => student.status === 'pending'),
+        'set-makaut-roll': Boolean(selected),
         'student-password': selected && selected.status !== 'pending',
         'reset-password': selected && selected.status !== 'pending',
         suspend: selected?.status === 'active',
@@ -474,6 +521,7 @@ function studentAccountsView() {
     students = roster;
     select.replaceChildren(...students.map(student => new Option(student.email + ' — ' + student.status, student.email)));
     if (students.some(student => student.email === selected)) select.value = selected;
+    makautField.value = students.find(student => student.email === select.value)?.makautRoll || '';
   }
 
   async function copyTeacherText(value, message) {
@@ -516,6 +564,11 @@ function studentAccountsView() {
       if (busy || !keyField.reportValidity()) return;
       const action = button.dataset.action;
       const email = select.value;
+      const makautRoll = makautField.value.trim();
+      if (action === 'set-makaut-roll' && !/^\d{1,20}$/.test(makautRoll)) {
+        status.textContent = 'Enter the MAKAUT roll using digits.';
+        return;
+      }
       const prompts = {
         enroll: 'Create passwords for all unregistered students on the roster?',
         'reset-password': 'Reset the password for ' + email + '? The old password will stop working.',
@@ -528,13 +581,15 @@ function studentAccountsView() {
       status.textContent = 'Updating student accounts…';
       download.replaceChildren();
       try {
-        const result = await examAction(action, {email}, keyField.value.trim());
+        const result = await examAction(action, {email, makautRoll}, keyField.value.trim());
         keyField.value = '';
         if (!form.isConnected) return;
         if (action === 'enroll') {
           if (result.created.length) offerDownload(result.created);
           status.textContent = result.created.length + ' created, ' + result.existing.length + ' already present, ' + result.failed.length + ' failed.';
           if (result.created.some(account => account.retained === false)) status.textContent += ' Download the new logins now. Some passwords could not be saved.';
+        } else if (action === 'set-makaut-roll') {
+          status.textContent = 'MAKAUT roll saved for ' + email + '.';
         } else if (action === 'reset-password' || action === 'student-password') {
           offerDownload([result]);
           status.textContent = action === 'student-password' ? 'Password ready for ' + email + '.' : 'Password reset for ' + email + '.';
@@ -553,9 +608,61 @@ function studentAccountsView() {
   }
   select.onchange = () => {
     download.replaceChildren();
+    makautField.value = students.find(student => student.email === select.value)?.makautRoll || '';
     updateButtons();
   };
   updateButtons();
+
+  const resetList = document.querySelector('#reset-request-list');
+  let reviewing = false;
+
+  async function reviewQueue() {
+    if (reviewing) return;
+    resetList.textContent = 'Loading requests…';
+    try {
+      const {requests} = await examAction('reset-requests', {});
+      if (!resetList.isConnected) return;
+      resetList.innerHTML = requests.length ? requests.map(request =>
+        `<article class="card actions"><h3>${esc(request.name || request.student_id)}</h3><p>${esc(request.student_id)} · ${esc(request.created_at)}</p>
+          <button type="button" data-reset-id="${esc(request.id)}" data-review="approve-reset">${request.status === 'applying' ? 'Retry approval' : 'Approve'}</button>
+          ${request.status === 'pending' ? `<button type="button" data-reset-id="${esc(request.id)}" data-review="reject-reset">Reject</button>` : ''}
+        </article>`).join('') : '<p>No pending reset requests.</p>';
+    } catch (error) {
+      resetList.textContent = error.message;
+    }
+  }
+
+  resetList.onclick = async event => {
+    const button = event.target.closest('button[data-review]');
+    if (!button || reviewing || busy || !keyField.reportValidity()) return;
+    const action = button.dataset.review;
+    if (!confirm(action === 'approve-reset' ? 'Approve this request and change the student password?' : 'Reject this password reset request?')) return;
+    reviewing = true;
+    button.disabled = true;
+    status.textContent = 'Updating reset request…';
+    try {
+      const result = await examAction(action, {id: button.dataset.resetId}, keyField.value.trim());
+      keyField.value = '';
+      if (!form.isConnected) return;
+      if (result.status === 'approved') {
+        select.value = result.email;
+        select.dispatchEvent(new Event('change'));
+        offerDownload([result]);
+        status.textContent = 'Password reset approved for ' + result.email + '.' + (result.retained ? '' : ' Download it now. The password could not be saved.');
+      } else {
+        status.textContent = 'Password reset request rejected.';
+      }
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      reviewing = false;
+      button.disabled = false;
+      if (resetList.isConnected) await reviewQueue();
+    }
+  };
+  document.querySelector('#refresh-reset-requests').onclick = () => { void reviewQueue(); };
+  void reviewQueue();
+
   status.textContent = 'Loading student accounts…';
   refresh().then(() => {status.textContent = '';}).catch(error => {status.textContent = error.message;}).finally(() => {
     busy = false;
@@ -593,7 +700,7 @@ function showExamSubmission(attempt) {
 }
 
 function route(next){if(session&&!confirm('Leave this unfinished quiz?'))return;clearInterval(timer);stopExamCamera();session=null;page=next;render()}
-function render(){nav.innerHTML=(hosted?['Overview',...(teacher?['Question bank','Results','Teacher profile']:[]),authToken?'Sign out':'Sign in']:['Overview','Question bank','Results']).map(x=>`<button aria-current="${x===page}" onclick="this.textContent==='Sign out'?signOut():route(this.textContent)">${x}</button>`).join('');({'Overview':home,'Question bank':bank,'Results':historyView,'Sign in':signInView,'Import CSV':csvImportView,'Student accounts':studentAccountsView,'Teacher profile':studentAccountsView,'Setup':setup}[page]||home)()}
+function render(){nav.innerHTML=(hosted?['Overview',...(teacher?['Question bank','Results','Teacher profile']:[]),authToken?'Sign out':'Sign in']:['Overview','Question bank','Results']).map(x=>`<button aria-current="${x===page}" onclick="this.textContent==='Sign out'?signOut():route(this.textContent)">${x}</button>`).join('');({'Overview':home,'Question bank':bank,'Results':historyView,'Sign in':signInView,'Password reset':studentPasswordResetView,'Import CSV':csvImportView,'Student accounts':studentAccountsView,'Teacher profile':studentAccountsView,'Setup':setup}[page]||home)()}
 function home(){if(hosted&&!teacher){main.innerHTML='<section class="hero"><h1>Quiznexa exams</h1><p>Sign in with your student ID to start a camera-monitored exam.</p><button class="primary" onclick="route(\'Setup\')">' + (authToken?'Start exam':'Sign in') + '</button></section>';return;}main.innerHTML=`<section class="hero"><h1>Practice dashboard</h1><p>Build a timed quiz from your question bank.</p><button class="primary" onclick="route('Setup')">Start a quiz →</button></section><div class="stats">${[[questions.length,'Questions'],[subjects().length,'Subjects'],[results.length,'Quizzes completed']].map(([v,k])=>`<div class="stat"><b>${v}</b>${k}</div>`).join('')}</div><div class="columns"><section class="card"><h2>Your subjects</h2>${subjects().map(s=>{const n=questions.filter(q=>q.subject===s).length;return `<div class="item"><div class="row spread"><b>${esc(s)}</b><small>${n} questions</small></div><div class="line"><i style="width:${100*n/questions.length}%"></i></div></div>`}).join('')||'Add a question to get started.'}</section><section class="card"><h2>Recent results</h2>${results.slice(0,3).map(r=>`<div class="item row spread"><b>${esc(r.subject)}</b><span class="tag">${r.score} / ${r.total}</span></div>`).join('')||'<p class="muted">Finish your first quiz to see your score here.</p>'}</section></div>`}
 function bank(){if(hosted&&!teacher)return route('Overview');main.innerHTML='<div class="row spread"><h1>Question bank</h1><button class="primary" onclick="edit()">Add question</button></div><div class="toolbar"><input id="search" aria-label="Search questions" placeholder="Search by question or subject"></div><div id="list"></div>';const search=document.querySelector('#search');search.oninput=()=>list(search.value);list('');if(hosted){const action=main.querySelector('button[onclick="edit()"]');action.hidden=!teacher;action.textContent='Import CSV';action.onclick=()=>route('Import CSV')}}
 function list(term){const matches=questions.filter(q=>(q.prompt+' '+q.subject).toLowerCase().includes(term.toLowerCase()));document.querySelector('#list').innerHTML=matches.map(q=>`<article class="card question"><small>${esc(q.subject)} · ${esc(q.difficulty)}</small><h3>${esc(q.prompt)}</h3>${hosted?'':`<div class="row actions"><button onclick="edit(${q.id})">Edit</button><button onclick="removeQuestion(${q.id})">Delete</button></div>`}</article>`).join('')||'No matching questions.'}
