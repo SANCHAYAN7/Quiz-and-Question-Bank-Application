@@ -435,11 +435,13 @@ function studentAccountsView() {
     <form id="manage-students" class="actions">
       <label>Teacher admin key <input name="key" type="password" autocomplete="off" required></label>
       <label class="actions">Student ID <select name="student"></select></label>
+      <section id="selected-student-details" class="actions" aria-label="Selected student details"></section>
       <label class="actions">College email <input name="collegeEmail" type="email" readonly></label>
       <label class="actions">MAKAUT roll <input name="makautRoll" inputmode="numeric" pattern="[0-9]{1,20}" maxlength="20"></label>
       <button type="button" data-action="set-makaut-roll">Save MAKAUT roll</button>
       <div class="row actions">
         <button type="button" id="copy-student-id">Copy student ID</button>
+        <button type="button" data-action="enroll-one">Create this student login</button>
         <button type="button" data-action="student-password">Download saved password</button>
         <button type="button" data-action="reset-password">Reset password</button>
         <button type="button" data-action="suspend">Suspend</button>
@@ -449,6 +451,7 @@ function studentAccountsView() {
       <p class="actions" role="status"></p>
       <div id="student-download"></div>
     </form>
+    <dialog id="student-action-confirm" aria-labelledby="student-action-title"><h2 id="student-action-title">Confirm account action</h2><p id="student-action-message"></p><form method="dialog" class="row actions"><button value="cancel" autofocus>Cancel</button><button class="primary" value="confirm">Confirm</button></form></dialog>
     <section id="teacher-reset-requests" class="actions"><h2>Password reset requests</h2><button type="button" id="refresh-reset-requests">Refresh requests</button><div id="reset-request-list"></div></section>
     <section id="student-performance" class="actions" aria-label="Student exam performance"></section>
     <section id="student-roster" class="actions" aria-label="Student roster"></section>
@@ -461,15 +464,38 @@ function studentAccountsView() {
   const status = form.querySelector('[role="status"]');
   const download = form.querySelector('#student-download');
   const buttons = [...form.querySelectorAll('[data-action]')];
+  const confirmDialog = document.querySelector('#student-action-confirm');
+  const details = document.querySelector('#selected-student-details');
   let students = [];
   let busy = true;
 
   form.onsubmit = event => event.preventDefault();
 
+  function enterAdminKey() {
+    if (keyField.value.trim()) return true;
+    status.textContent = 'Enter your Teacher admin key to continue.';
+    keyField.focus();
+    return false;
+  }
+
+  function confirmChange(message) {
+    if (confirmDialog.open) return Promise.resolve(false);
+    confirmDialog.querySelector('#student-action-message').textContent = message;
+    confirmDialog.returnValue = '';
+    return new Promise(resolve => {
+      confirmDialog.addEventListener('close', () => resolve(confirmDialog.returnValue === 'confirm'), {once: true});
+      confirmDialog.showModal();
+    });
+  }
 
   function renderPerformance() {
     const selected = students.find(student => student.email === select.value);
     if (!selected) return;
+    const stateLabel = {active: 'Active', suspended: 'Suspended', pending: 'Pending creation'}[selected.status] || selected.status;
+    details.innerHTML = `<h2>${esc(selected.name)}</h2>
+      <p><strong>Login ID</strong> ${esc(selected.email)}</p>
+      <p><strong>Class roll</strong> ${esc(selected.roll)} · <strong>Account</strong> ${esc(stateLabel)}</p>
+      ${selected.status === 'pending' ? '<p>Create this student login to enable password and account actions.</p>' : ''}`;
     const byStudent = new Map();
     for (const attempt of results) {
       const id = attempt.student_id?.toLowerCase();
@@ -496,7 +522,7 @@ function studentAccountsView() {
       if (!id) return;
       select.value = id;
       select.dispatchEvent(new Event('change'));
-      info.scrollIntoView({block: 'nearest'});
+      details.scrollIntoView({block: 'nearest'});
     };
   }
 
@@ -507,6 +533,7 @@ function studentAccountsView() {
       const action = button.dataset.action;
       const allowed = {
         enroll: students.some(student => student.status === 'pending'),
+        'enroll-one': selected?.status === 'pending',
         'set-makaut-roll': Boolean(selected),
         'student-password': selected && selected.status !== 'pending',
         'reset-password': selected && selected.status !== 'pending',
@@ -565,7 +592,7 @@ function studentAccountsView() {
 
   for (const button of buttons) {
     button.onclick = async () => {
-      if (busy || !keyField.reportValidity()) return;
+      if (busy || !enterAdminKey()) return;
       const action = button.dataset.action;
       const email = select.value;
       const makautRoll = makautField.value.trim();
@@ -574,12 +601,13 @@ function studentAccountsView() {
         return;
       }
       const prompts = {
-        enroll: 'Create passwords for all unregistered students on the roster?',
+        enroll: 'Create login IDs and passwords for all pending students?',
+        'enroll-one': 'Create the login ID and password for ' + email + '?',
         'reset-password': 'Reset the password for ' + email + '? The old password will stop working.',
         suspend: 'Suspend sign-in for ' + email + '?',
         reactivate: 'Restore sign-in for ' + email + '?',
       };
-      if (prompts[action] && !confirm(prompts[action])) return;
+      if (prompts[action] && !await confirmChange(prompts[action])) return;
       busy = true;
       updateButtons();
       status.textContent = 'Updating student accounts…';
@@ -588,14 +616,18 @@ function studentAccountsView() {
         const result = await examAction(action, {email, makautRoll}, keyField.value.trim());
         keyField.value = '';
         if (!form.isConnected) return;
-        if (action === 'enroll') {
-          if (result.created.length) offerDownload(result.created);
+        if (action === 'enroll' || action === 'enroll-one') {
+          if (result.created.length) {
+            offerDownload(result.created);
+            downloadStudentLogins(result.created);
+          }
           status.textContent = result.created.length + ' created, ' + result.existing.length + ' already present, ' + result.failed.length + ' failed.';
           if (result.created.some(account => account.retained === false)) status.textContent += ' Download the new logins now. Some passwords could not be saved.';
         } else if (action === 'set-makaut-roll') {
           status.textContent = 'MAKAUT roll saved for ' + email + '.';
         } else if (action === 'reset-password' || action === 'student-password') {
           offerDownload([result]);
+          if (action === 'student-password') downloadStudentLogins([result]);
           status.textContent = action === 'student-password' ? 'Password ready for ' + email + '.' : 'Password reset for ' + email + '.';
           if (result.retained === false) status.textContent += ' Download it now. The new password could not be saved.';
         } else {
@@ -639,9 +671,9 @@ function studentAccountsView() {
 
   resetList.onclick = async event => {
     const button = event.target.closest('button[data-review]');
-    if (!button || reviewing || busy || !keyField.reportValidity()) return;
+    if (!button || reviewing || busy || !enterAdminKey()) return;
     const action = button.dataset.review;
-    if (!confirm(action === 'approve-reset' ? 'Approve this request and change the student password?' : 'Reject this password reset request?')) return;
+    if (!await confirmChange(action === 'approve-reset' ? 'Approve this request and change the student password?' : 'Reject this password reset request?')) return;
     reviewing = true;
     button.disabled = true;
     status.textContent = 'Updating reset request…';
