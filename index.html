@@ -379,36 +379,112 @@ function downloadStudentLogins(accounts) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+
 function studentAccountsView() {
   if (!teacher) return route('Overview');
-  main.innerHTML = '<section class="card"><h1>Student accounts</h1><p>Create login IDs for the 52 rolls on the supplied roster. Downloaded passwords are shown once. Existing accounts keep their passwords.</p><form id="enroll-students" class="actions"><label>Teacher admin key <input name="key" type="password" autocomplete="off" required></label><div class="actions"><button class="primary">Create student logins and download CSV</button></div><p role="status"></p></form></section>';
-  const form = document.querySelector('#enroll-students');
+  main.innerHTML = `<section class="card">
+    <h1>Student accounts</h1>
+    <form id="manage-students" class="actions">
+      <label>Teacher admin key <input name="key" type="password" autocomplete="off" required></label>
+      <label class="actions">Student ID <select name="student"></select></label>
+      <div class="row actions">
+        <button type="button" data-action="reset-password">Reset password</button>
+        <button type="button" data-action="suspend">Suspend</button>
+        <button type="button" data-action="reactivate">Reactivate</button>
+      </div>
+      <div class="actions"><button type="button" data-action="enroll">Create missing student logins</button></div>
+      <p class="actions" role="status"></p>
+      <div id="student-download"></div>
+    </form>
+  </section>`;
+  const form = document.querySelector('#manage-students');
   const keyField = form.elements.namedItem('key');
+  const select = form.elements.namedItem('student');
+  const status = form.querySelector('[role="status"]');
+  const download = form.querySelector('#student-download');
+  const buttons = [...form.querySelectorAll('[data-action]')];
+  let students = [];
+  let busy = true;
+
   for (const eventName of ['copy', 'cut', 'paste', 'drop']) keyField.addEventListener(eventName, event => event.preventDefault());
-  form.onsubmit = async event => {
-    event.preventDefault();
-    const status = form.querySelector('[role="status"]');
-    const button = form.querySelector('button');
-    button.disabled = true;
-    status.textContent = 'Creating student accounts…';
-    try {
-      const batch = await examAction('enroll', {}, keyField.value.trim());
-      form.reset();
-      if (batch.created.length) downloadStudentLogins(batch.created);
-      status.textContent = batch.created.length + ' created, ' + batch.existing.length + ' already present, ' + batch.failed.length + ' failed.';
-      if (batch.created.length) {
-        const retry = document.createElement('button');
-        retry.type = 'button';
-        retry.textContent = 'Download these logins again';
-        retry.onclick = () => downloadStudentLogins(batch.created);
-        status.after(retry);
-      }
-    } catch (error) {
-      status.textContent = error.message;
-    } finally {
-      button.disabled = false;
+  form.onsubmit = event => event.preventDefault();
+
+  function updateButtons() {
+    const selected = students.find(student => student.email === select.value);
+    for (const button of buttons) {
+      const action = button.dataset.action;
+      const allowed = {
+        enroll: students.some(student => student.status === 'pending'),
+        'reset-password': selected && selected.status !== 'pending',
+        suspend: selected?.status === 'active',
+        reactivate: selected?.status === 'suspended',
+      };
+      button.disabled = busy || !allowed[action];
     }
-  };
+  }
+
+  async function refresh() {
+    const {students: roster} = await examAction('students', {});
+    if (!form.isConnected) return;
+    const selected = select.value;
+    students = roster;
+    select.replaceChildren(...students.map(student => new Option(student.email + ' — ' + student.status, student.email)));
+    if (students.some(student => student.email === selected)) select.value = selected;
+  }
+
+  function offerDownload(accounts) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = accounts.length === 1 ? 'Download new password' : 'Download new student logins';
+    button.onclick = () => downloadStudentLogins(accounts);
+    download.replaceChildren(button);
+  }
+
+  for (const button of buttons) {
+    button.onclick = async () => {
+      if (busy || !keyField.reportValidity()) return;
+      const action = button.dataset.action;
+      const email = select.value;
+      const prompts = {
+        enroll: 'Create passwords for all unregistered students on the roster?',
+        'reset-password': 'Reset the password for ' + email + '? The old password will stop working.',
+        suspend: 'Suspend sign-in for ' + email + '?',
+        reactivate: 'Restore sign-in for ' + email + '?',
+      };
+      if (!confirm(prompts[action])) return;
+      busy = true;
+      updateButtons();
+      status.textContent = 'Updating student accounts…';
+      download.replaceChildren();
+      try {
+        const result = await examAction(action, {email}, keyField.value.trim());
+        keyField.value = '';
+        if (!form.isConnected) return;
+        if (action === 'enroll') {
+          if (result.created.length) offerDownload(result.created);
+          status.textContent = result.created.length + ' created, ' + result.existing.length + ' already present, ' + result.failed.length + ' failed.';
+        } else if (action === 'reset-password') {
+          offerDownload([result]);
+          status.textContent = 'Password reset for ' + email + '. Download the new password before leaving this page.';
+        } else {
+          status.textContent = email + (action === 'suspend' ? ' suspended.' : ' reactivated.');
+        }
+        await refresh().catch(() => { status.textContent += ' Reopen Student accounts to refresh the list.'; });
+      } catch (error) {
+        status.textContent = error.message;
+      } finally {
+        busy = false;
+        updateButtons();
+      }
+    };
+  }
+  select.onchange = updateButtons;
+  updateButtons();
+  status.textContent = 'Loading student accounts…';
+  refresh().then(() => {status.textContent = '';}).catch(error => {status.textContent = error.message;}).finally(() => {
+    busy = false;
+    updateButtons();
+  });
 }
 
 function showExamSubmission(attempt) {
