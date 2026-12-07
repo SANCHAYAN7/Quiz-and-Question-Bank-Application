@@ -29,4 +29,9 @@ function advance(){if(session.index+1===session.items.length)finish();else{sessi
 async function finish(){if(!session)return;const s=session;session=null;clearInterval(timer);const total=s.items.length,score=s.items.filter((q,i)=>q.correct===s.answers[i]).length;main.innerHTML='<p>Saving result…</p>';await post('/result',{subject:s.subject,total,score});await load();main.innerHTML=`<section class="hero"><h1>${score} / ${total}</h1><p>${pct({total,score})}% correct · ${total-score} incorrect or skipped</p><button class="primary" onclick="route('Setup')">Practice again</button></section><h2 class="actions">Answer review</h2>${s.items.map((q,i)=>`<article class="card question"><span class="tag">${s.answers[i]===q.correct?'Correct':s.answers[i]?'Incorrect':'Skipped'}</span><h3>${esc(q.prompt)}</h3><p>Your answer: ${s.answers[i]?esc(q[keys[s.answers[i]-1]]):'Skipped'}</p><p>Correct answer: ${esc(q[keys[q.correct-1]])}</p></article>`).join('')}`}
 function historyView(){main.innerHTML=`<div class="row spread"><h1>Quiz results</h1><a class="button" href="/results.csv">Export CSV ↓</a></div><section class="card actions">${results.length?`<h2>Recent scores</h2><div class="chart">${results.slice(0,8).reverse().map(r=>`<div class="bar" style="height:${Math.max(2,pct(r)*.8)}px"><small>${pct(r)}%</small></div>`).join('')}</div><div class="tablewrap"><table><thead><tr><th>Subject</th><th>Score</th><th>Accuracy</th><th>Date (UTC)</th></tr></thead><tbody>${results.map(r=>`<tr><td>${esc(r.subject)}</td><td>${r.score}/${r.total}</td><td>${pct(r)}%</td><td>${esc(r.created)}</td></tr>`).join('')}</tbody></table></div>`:'<h2>No results yet</h2><p>Complete a quiz to see your score and review your progress.</p><button class="primary actions" onclick="route(\'Setup\')">Start a quiz</button>'}</section>`}
 load().then(render).catch(()=>main.textContent='Could not open the question bank. Restart Quiz Studio and try again.');
-</script></html>
+</script>
+<script>
+window.va = window.va || function () { (window.vaq = window.vaq || []).push(arguments); };
+</script>
+<script defer src="/_vercel/insights/script.js"></script>
+</html>
