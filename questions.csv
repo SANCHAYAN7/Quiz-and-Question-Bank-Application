@@ -1,0 +1,10 @@
+Python,Easy,Which type is immutable?,list,dict,tuple,set,3
+Python,Easy,Which keyword defines a function?,def,class,for,return,1
+Python,Easy,What is the length of a three-element list?,1,2,3,4,3
+Python,Medium,Which operator performs floor division?,/,//,%,**,2
+Python,Medium,Which structure stores key-value pairs?,list,tuple,set,dict,4
+Python,Hard,Which exception is raised by division by zero?,TypeError,ZeroDivisionError,KeyError,IndexError,2
+Database,Easy,Which SQL command retrieves rows?,SELECT,DELETE,UPDATE,INSERT,1
+Database,Medium,Which constraint uniquely identifies a row?,DEFAULT,CHECK,PRIMARY KEY,NOT NULL,3
+Database,Easy,Which SQL command adds a row?,SELECT,INSERT,DROP,ALTER,2
+Database,Medium,Which clause filters rows?,ORDER BY,GROUP BY,WHERE,FROM,3
