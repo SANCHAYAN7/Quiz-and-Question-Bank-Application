@@ -371,7 +371,11 @@ async function examAction(action, data, key) {
     body: JSON.stringify(data),
   });
   const outcome = await response.json();
-  if (!response.ok) throw Error(outcome.error || outcome.message || 'The request could not be completed.');
+  if (!response.ok) {
+    const error = Error(outcome.error || outcome.message || 'The request could not be completed.');
+    error.status = response.status;
+    throw error;
+  }
   return outcome;
 }
 
@@ -452,6 +456,7 @@ function studentAccountsView() {
       <div id="student-download"></div>
     </form>
     <dialog id="student-action-confirm" aria-labelledby="student-action-title"><h2 id="student-action-title">Confirm account action</h2><p id="student-action-message"></p><form method="dialog" class="row actions"><button value="cancel" autofocus>Cancel</button><button class="primary" value="confirm">Confirm</button></form></dialog>
+    <section id="teacher-retake-requests" class="actions"><h2>Re-exam requests</h2><button type="button" id="refresh-retakes">Refresh re-exam requests</button><div id="retake-request-list"></div></section>
     <section id="teacher-reset-requests" class="actions"><h2>Password reset requests</h2><button type="button" id="refresh-reset-requests">Refresh requests</button><div id="reset-request-list"></div></section>
     <section id="student-performance" class="actions" aria-label="Student exam performance"></section>
     <section id="student-roster" class="actions" aria-label="Student roster"></section>
@@ -709,6 +714,48 @@ function studentAccountsView() {
   document.querySelector('#refresh-reset-requests').onclick = () => { void reviewQueue(); };
   void reviewQueue();
 
+  const retakeList = document.querySelector('#retake-request-list');
+  let approvingRetake = false;
+
+  async function refreshRetakes(message = '') {
+    retakeList.textContent = 'Loading re-exam requests…';
+    try {
+      const {requests} = await examAction('retake-requests', {});
+      if (!retakeList.isConnected) return;
+      retakeList.innerHTML = (message ? '<p role="status">' + esc(message) + '</p>' : '') +
+        (requests.length ? requests.map(request => `
+          <article class="card actions"><h3>${esc(request.name || request.student_id)}</h3>
+          <p>${esc(request.student_id)} · ${esc(request.requested_at)}</p>
+          <button type="button" data-retake-id="${esc(request.id)}">Approve one re-exam</button></article>
+        `).join('') : '<p>No pending re-exam requests.</p>');
+    } catch (error) {
+      if (retakeList.isConnected) retakeList.textContent = error.message;
+    }
+  }
+
+  retakeList.onclick = async event => {
+    const button = event.target.closest('button[data-retake-id]');
+    if (!button || approvingRetake) return;
+    if (!await confirmChange('Allow this student one more exam submission?')) return;
+    approvingRetake = true;
+    button.disabled = true;
+    try {
+      await examAction('approve-retake', {id: button.dataset.retakeId});
+      if (retakeList.isConnected) await refreshRetakes('One re-exam approved.');
+    } catch (error) {
+      const notice = document.createElement('p');
+      notice.setAttribute('role', 'status');
+      notice.textContent = error.message;
+      if (retakeList.isConnected) retakeList.prepend(notice);
+      button.disabled = false;
+    } finally {
+      approvingRetake = false;
+    }
+  };
+  document.querySelector('#refresh-retakes').onclick = () => { if (!approvingRetake) void refreshRetakes(); };
+  void refreshRetakes();
+
+
   status.textContent = 'Loading student accounts…';
   refresh().then(() => {status.textContent = '';}).catch(error => {status.textContent = error.message;}).finally(() => {
     busy = false;
@@ -728,9 +775,14 @@ function showExamSubmission(attempt) {
       await examAction('submit', {attemptId: attempt.attemptId, ids: attempt.items.map(question => question.id), answers: attempt.answers});
       if (!panel.isConnected) return;
       panel.innerHTML = '<h1>Exam submitted</h1><p>Your teacher can view the result.</p>';
+      if (!teacher) panel.innerHTML += '<p>This exam is now locked. A re-exam needs teacher approval.</p><button onclick="route(\'Setup\')">View exam status</button>';
       if (teacher) await load().catch(() => {});
     } catch (error) {
       if (!panel.isConnected) return;
+      if (error.status === 409 && /exam is locked/i.test(error.message)) {
+        route('Setup');
+        return;
+      }
       panel.querySelector('h1').textContent = 'Submission could not be confirmed';
       panel.querySelector('[role="status"]').textContent = error.message;
       if (retry) retry.disabled = false;
@@ -753,7 +805,57 @@ function list(term){const matches=questions.filter(q=>(q.prompt+' '+q.subject).t
 async function removeQuestion(id){if(confirm('Delete this question?')){await post('/delete',{id});await load();list(document.querySelector('#search').value)}}
 const options=arr=>arr.map(v=>`<option>${esc(v)}</option>`).join('');
 function edit(id){const q=questions.find(q=>q.id===id)||{};dialog.innerHTML=`<form><h2>${id?'Edit':'Add'} question</h2>${[['subject','Subject'],['difficulty','Difficulty'],['prompt','Question'],...keys.map((k,i)=>[k,'Option '+(i+1)]),['correct','Correct option']].map(([k,label])=>`<label for="f-${k}">${label}</label>${k==='difficulty'||k==='correct'?`<select id="f-${k}" name="${k}">${options(k==='correct'?[1,2,3,4]:['Easy','Medium','Hard'])}</select>`:`<input id="f-${k}" name="${k}" required value="${esc(q[k]||'')}">`}`).join('')}<p class="err" role="alert"></p><div class="row actions"><button class="primary">Save question</button><button type="button" onclick="dialog.close()">Cancel</button></div></form>`;const form=dialog.querySelector('form');if(id){form.elements.correct.value=q.correct;form.elements.difficulty.value=q.difficulty}form.onsubmit=async e=>{e.preventDefault();try{await post('/save',{id,...Object.fromEntries(new FormData(form))});await load();dialog.close();bank()}catch(err){form.querySelector('.err').textContent=err.message}};dialog.showModal()}
-function setup(){if(hosted&&!authToken){page='Sign in';return render()}main.innerHTML=`<section class="card narrow"><h2>Set up your quiz</h2><form id="setup"><label for="subject">Subject</label><select id="subject">${options(['All',...subjects()])}</select><label for="difficulty">Difficulty</label><select id="difficulty">${options(['All','Easy','Medium','Hard'])}</select><label for="count">Number of questions</label><input type="number" id="count" value="5" min="1" required><p id="available" class="muted"></p>${hosted?'<button class="primary actions">Begin camera exam →</button><p class="muted">Camera exams require sign-in. Camera frames are processed on this device.</p><p role="status" id="camera-status"></p>':'<button class="primary actions">Begin practice →</button>'}</form></section>`;const form=document.querySelector('#setup'),{subject,difficulty,count}=form.elements;const pool=()=>questions.filter(q=>(subject.value==='All'||q.subject===subject.value)&&(difficulty.value==='All'||q.difficulty===difficulty.value));function update(){let n=pool().length;count.max=n;document.querySelector('#available').textContent=n+' available · 30 seconds per question'}form.onchange=update;update();form.onsubmit=async e=>{e.preventDefault();if(cameraStarting)return;const monitored=hosted;const items=pool();for(let i=items.length-1;i>0;i--){let j=Math.floor(Math.random()*(i+1));[items[i],items[j]]=[items[j],items[i]]}const chosen=items.slice(0,Number(count.value));if(!chosen.length)return;if(monitored&&!await startExamCamera(form))return;session={attemptId:hosted?crypto.randomUUID():null,items:chosen,subject:subject.value,answers:Array(chosen.length).fill(0),index:0,end:Date.now()+30000*chosen.length};showQuestion();timer=setInterval(tick,250);if(examCamera)examCamera.check=setInterval(checkExamCamera,250)}}
+
+function examAccessMessage(state) {
+  const pending = state === 'pending';
+  main.innerHTML = `<section class="card narrow">
+    <h2>${pending ? 'Re-exam request pending' : 'Exam locked'}</h2>
+    <p>${pending ? 'Your teacher needs to approve another attempt.' : 'You have already submitted this exam. Request permission from your teacher to take it again.'}</p>
+    <div class="row actions">${pending ? '' : '<button class="primary" id="request-retake">Request re-exam</button>'}
+      <button onclick="route('Setup')">Check approval</button></div>
+    <p class="actions" role="status"></p>
+  </section>`;
+  const panel = main.firstElementChild;
+  const request = panel.querySelector('#request-retake');
+  if (!request) return;
+  request.onclick = async () => {
+    request.disabled = true;
+    try {
+      const {state: next} = await examAction('request-retake', {});
+      if (!panel.isConnected) return;
+      if (next === 'available') setupForm();
+      else examAccessMessage(next);
+    } catch (error) {
+      panel.querySelector('[role="status"]').textContent = error.message;
+      request.disabled = false;
+    }
+  };
+}
+
+async function setup() {
+  if (!hosted) return setupForm();
+  if (!authToken) {
+    page = 'Sign in';
+    return render();
+  }
+  main.innerHTML = '<section class="card narrow"><p role="status">Checking exam eligibility…</p></section>';
+  const panel = main.firstElementChild;
+  try {
+    const {state} = await examAction('exam-status', {});
+    if (!panel.isConnected) return;
+    if (state === 'available') setupForm();
+    else examAccessMessage(state);
+  } catch (error) {
+    if (!panel.isConnected) return;
+    panel.querySelector('[role="status"]').textContent = error.message;
+    const retry = document.createElement('button');
+    retry.textContent = 'Check again';
+    retry.onclick = () => route('Setup');
+    panel.append(retry);
+  }
+}
+
+function setupForm(){main.innerHTML=`<section class="card narrow"><h2>Set up your quiz</h2><form id="setup"><label for="subject">Subject</label><select id="subject">${options(['All',...subjects()])}</select><label for="difficulty">Difficulty</label><select id="difficulty">${options(['All','Easy','Medium','Hard'])}</select><label for="count">Number of questions</label><input type="number" id="count" value="5" min="1" required><p id="available" class="muted"></p>${hosted?'<button class="primary actions">Begin camera exam →</button><p class="muted">Camera exams require sign-in. Camera frames are processed on this device.</p><p role="status" id="camera-status"></p>':'<button class="primary actions">Begin practice →</button>'}</form></section>`;const form=document.querySelector('#setup'),{subject,difficulty,count}=form.elements;const pool=()=>questions.filter(q=>(subject.value==='All'||q.subject===subject.value)&&(difficulty.value==='All'||q.difficulty===difficulty.value));function update(){let n=pool().length;count.max=n;document.querySelector('#available').textContent=n+' available · 30 seconds per question'}form.onchange=update;update();let checking=false;form.onsubmit=async e=>{e.preventDefault();if(cameraStarting||checking)return;const monitored=hosted;if(monitored){checking=true;const status=form.querySelector('#camera-status');status.textContent='Checking exam eligibility…';try{const {state}=await examAction('exam-status',{});if(!form.isConnected)return;if(state!=='available'){examAccessMessage(state);return;}}catch(error){status.textContent=error.message;return;}finally{checking=false;}}const items=pool();for(let i=items.length-1;i>0;i--){let j=Math.floor(Math.random()*(i+1));[items[i],items[j]]=[items[j],items[i]]}const chosen=items.slice(0,Number(count.value));if(!chosen.length)return;if(monitored&&!await startExamCamera(form))return;session={attemptId:hosted?crypto.randomUUID():null,items:chosen,subject:subject.value,answers:Array(chosen.length).fill(0),index:0,end:Date.now()+30000*chosen.length};showQuestion();timer=setInterval(tick,250);if(examCamera)examCamera.check=setInterval(checkExamCamera,250)}}
 function tick(){if(!session||session.paused)return;const seconds=Math.max(0,Math.ceil((session.end-Date.now())/1000));document.querySelector('.clock').textContent=Math.floor(seconds/60)+':'+String(seconds%60).padStart(2,'0');if(!seconds)finish()}
 function showQuestion(){const {items,index,answers}=session,q=items[index];main.innerHTML=`<section class="card narrow"><div class="row spread"><span class="tag">${esc(q.subject)} · ${esc(q.difficulty)}</span><b class="clock" aria-label="Time left"></b></div><div class="line"><i style="width:${100*(index+1)/items.length}%"></i></div><p class="muted">Question ${index+1} of ${items.length}</p><h2>${esc(q.prompt)}</h2>${keys.map((k,i)=>`<button class="option" aria-pressed="${answers[index]===i+1}" onclick="choose(${i+1})"><b>${k.toUpperCase()}</b>${esc(q[k])}</button>`).join('')}<div class="row spread actions"><small>You can leave a question unanswered.</small><button class="primary" onclick="advance()">${index===items.length-1?'Submit quiz':'Next question →'}</button></div></section>`;tick()}
 function choose(answer){session.answers[session.index]=answer;document.querySelectorAll('.option').forEach((el,i)=>el.setAttribute('aria-pressed',i+1===answer))}
