@@ -40,7 +40,7 @@ async function supabase(path, options = {}, token = authToken) {
   return data;
 }
 
-const studentLogin = /^\d+@quiznexa\.ai$/;
+const studentLogin = /^[a-z]+\d+@quiznexa\.ai$/;
 const examQuestionPath = '/rest/v1/quiz_questions?select=id,subject,difficulty,prompt,a,b,c,d&order=id.desc';
 
 async function load() {
@@ -80,7 +80,7 @@ async function load() {
 }
 
 function signInView() {
-  main.innerHTML = '<section class="card"><h1>Sign in to Quiznexa</h1><p>Students use their roll-number ID and assigned password. Teachers use their verified account.</p><form class="actions" id="sign-in"><label>Email <input name="email" type="email" autocomplete="email" required></label><label>Password <input name="password" type="password" autocomplete="current-password" minlength="6" required></label><div class="row actions"><button class="primary">Sign in</button></div><p class="actions" id="auth-status" role="status"></p></form></section>';
+  main.innerHTML = '<section class="card"><h1>Sign in to Quiznexa</h1><p>Students use their name-and-roll ID and assigned password. Teachers use their verified account.</p><form class="actions" id="sign-in"><label>Email <input name="email" type="email" autocomplete="email" required></label><label>Password <input name="password" type="password" autocomplete="current-password" minlength="6" required></label><div class="row actions"><button class="primary">Sign in</button></div><p class="actions" id="auth-status" role="status"></p></form></section>';
   document.querySelector('#sign-in').onsubmit = async event => {
     event.preventDefault();
     const form = event.currentTarget;
@@ -90,7 +90,7 @@ function signInView() {
     buttons.forEach(button => button.disabled = true);
     try {
       const email = String(fields.get('email')).trim().toLowerCase();
-      if (email !== teacherEmail && !studentLogin.test(email)) throw Error('Use your roll-number ID, such as 23@quiznexa.ai.');
+      if (email !== teacherEmail && !studentLogin.test(email)) throw Error('Use your name-and-roll ID, such as rajankumar1@quiznexa.ai.');
       const path = '/auth/v1/token?grant_type=password';
       const account = await supabase(path, {
         method: 'POST', readBody: true,
@@ -433,14 +433,13 @@ function studentAccountsView() {
     const attempts = byStudent.get(selected.email) || [];
     info.innerHTML = `<h2>Exam performance</h2>
       <h3>${esc(selected.name)} · ${esc(selected.email)}</h3>
-      <p>Python project ${esc(selected.topic || 'Unassigned')}</p>
       ${attempts.length ? `<div class="tablewrap"><table><thead><tr><th>Subject</th><th>Score</th><th>Accuracy</th><th>Submitted (UTC)</th></tr></thead><tbody>${attempts.map(attempt =>
         `<tr><td>${esc(attempt.subject)}</td><td>${attempt.score}/${attempt.total}</td><td>${pct(attempt)}%</td><td>${esc(attempt.created)}</td></tr>`
       ).join('')}</tbody></table></div>` : '<p>No submitted exams.</p>'}`;
-    roster.innerHTML = `<h2>All students</h2><div class="tablewrap"><table><thead><tr><th scope="col">Student ID</th><th scope="col">Name</th><th scope="col">Project topic</th><th scope="col">Status</th><th scope="col">Exams</th><th scope="col">Accuracy</th></tr></thead><tbody>${students.map(student => {
+    roster.innerHTML = `<h2>All students</h2><div class="tablewrap"><table><thead><tr><th scope="col">Student ID</th><th scope="col">Name</th><th scope="col">Roll</th><th scope="col">Status</th><th scope="col">Exams</th><th scope="col">Accuracy</th></tr></thead><tbody>${students.map(student => {
       const exams = byStudent.get(student.email) || [];
       const totals = exams.reduce((sum, exam) => ({score: sum.score + exam.score, total: sum.total + exam.total}), {score: 0, total: 0});
-      return `<tr><td><button type="button" data-student="${esc(student.email)}">${esc(student.email)}</button></td><td>${esc(student.name)}</td><td>${esc(student.topic)}</td><td>${esc(student.status)}</td><td>${exams.length}</td><td>${totals.total ? pct(totals) + '%' : '—'}</td></tr>`;
+      return `<tr><td><button type="button" data-student="${esc(student.email)}">${esc(student.email)}</button></td><td>${esc(student.name)}</td><td>${esc(student.roll)}</td><td>${esc(student.status)}</td><td>${exams.length}</td><td>${totals.total ? pct(totals) + '%' : '—'}</td></tr>`;
     }).join('')}</tbody></table></div>`;
     roster.onclick = event => {
       const id = event.target.closest('button[data-student]')?.dataset.student;
