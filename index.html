@@ -89,6 +89,48 @@ function signInView() {
   };
 }
 
+
+function csvImportView() {
+  if (!authToken) return signInView();
+  main.innerHTML = '<section class="card"><h1>Import questions</h1><p>Choose a UTF-8 CSV with up to 500 questions and a file size of 256 KB or less. Existing questions are skipped.</p><p><code>subject,difficulty,prompt,a,b,c,d,correct</code></p><p>Use Easy, Medium, or Hard. Set the correct answer to 1–4 or A–D.</p><form id="csv-import" class="actions"><label>CSV file <input name="csv" type="file" accept=".csv,text/csv" required></label><label>Admin key <input name="key" type="password" autocomplete="off" required></label><div class="actions"><button class="primary">Upload CSV</button></div><p class="actions" id="import-status" role="status"></p></form></section>';
+  const form = document.querySelector('#csv-import');
+  form.onsubmit = async event => {
+    event.preventDefault();
+    const fields = new FormData(form);
+    const file = fields.get('csv');
+    const button = form.querySelector('button');
+    const status = document.querySelector('#import-status');
+    if (!file?.size || file.size > 256 * 1024 || !/\.csv$/i.test(file.name)) {
+      status.textContent = 'Choose a nonempty .csv file that is 256 KB or smaller.';
+      return;
+    }
+    button.disabled = true;
+    status.textContent = 'Uploading questions…';
+    try {
+      const response = await fetch(database + '/functions/v1/quiz-csv-import', {
+        method: 'POST',
+        headers: {
+          apikey: publicKey,
+          Authorization: 'Bearer ' + authToken,
+          'X-Admin-Key': fields.get('key').trim(),
+          'Content-Type': 'text/csv',
+        },
+        body: file,
+      });
+      const outcome = await response.json();
+      if (!response.ok) throw Error(outcome.error || (response.status === 401 ? 'Sign in again and retry.' : 'CSV upload failed.'));
+      form.reset();
+      status.textContent = outcome.inserted + ' questions added. ' + outcome.skipped + ' duplicates skipped.';
+      const latestQuestions = await supabase('/rest/v1/quiz_questions?select=*&order=id.desc', {}, null).catch(() => null);
+      if (latestQuestions) questions = latestQuestions;
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      button.disabled = false;
+    }
+  };
+}
+
 async function signOut() {
   try {
     await supabase('/auth/v1/logout', {method: 'POST'});
@@ -115,9 +157,9 @@ function exportResults() {
 
 async function post(path,data){if(hosted){if(path!=='/result'||!authToken)throw Error('Sign in to save a result.');await supabase('/rest/v1/quiz_results',{method:'POST',body:JSON.stringify(data),headers:{Prefer:'return=minimal'}});return;}const response=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json','X-Quiz-Token':'__TOKEN__'},body:JSON.stringify(data)});if(!response.ok)throw Error((await response.json()).error||'Could not save changes.')}
 function route(next){if(session&&!confirm('Leave this unfinished quiz?'))return;clearInterval(timer);session=null;page=next;render()}
-function render(){nav.innerHTML=['Overview','Question bank','Results',...(hosted?[authToken?'Sign out':'Sign in']:[])].map(x=>`<button aria-current="${x===page}" onclick="this.textContent==='Sign out'?signOut():route(this.textContent)">${x}</button>`).join('');({'Overview':home,'Question bank':bank,'Results':historyView,'Sign in':signInView,'Setup':setup}[page]||home)()}
+function render(){nav.innerHTML=['Overview','Question bank','Results',...(hosted?[authToken?'Sign out':'Sign in']:[])].map(x=>`<button aria-current="${x===page}" onclick="this.textContent==='Sign out'?signOut():route(this.textContent)">${x}</button>`).join('');({'Overview':home,'Question bank':bank,'Results':historyView,'Sign in':signInView,'Import CSV':csvImportView,'Setup':setup}[page]||home)()}
 function home(){main.innerHTML=`<section class="hero"><h1>Practice dashboard</h1><p>Build a timed quiz from your question bank.</p><button class="primary" onclick="route('Setup')">Start a quiz →</button></section><div class="stats">${[[questions.length,'Questions'],[subjects().length,'Subjects'],[results.length,'Quizzes completed']].map(([v,k])=>`<div class="stat"><b>${v}</b>${k}</div>`).join('')}</div><div class="columns"><section class="card"><h2>Your subjects</h2>${subjects().map(s=>{const n=questions.filter(q=>q.subject===s).length;return `<div class="item"><div class="row spread"><b>${esc(s)}</b><small>${n} questions</small></div><div class="line"><i style="width:${100*n/questions.length}%"></i></div></div>`}).join('')||'Add a question to get started.'}</section><section class="card"><h2>Recent results</h2>${results.slice(0,3).map(r=>`<div class="item row spread"><b>${esc(r.subject)}</b><span class="tag">${r.score} / ${r.total}</span></div>`).join('')||'<p class="muted">Finish your first quiz to see your score here.</p>'}</section></div>`}
-function bank(){main.innerHTML='<div class="row spread"><h1>Question bank</h1><button class="primary" onclick="edit()">Add question</button></div><div class="toolbar"><input id="search" aria-label="Search questions" placeholder="Search by question or subject"></div><div id="list"></div>';const search=document.querySelector('#search');search.oninput=()=>list(search.value);list('');if(hosted)main.querySelector('button[onclick="edit()"]').hidden=true}
+function bank(){main.innerHTML='<div class="row spread"><h1>Question bank</h1><button class="primary" onclick="edit()">Add question</button></div><div class="toolbar"><input id="search" aria-label="Search questions" placeholder="Search by question or subject"></div><div id="list"></div>';const search=document.querySelector('#search');search.oninput=()=>list(search.value);list('');if(hosted){const action=main.querySelector('button[onclick="edit()"]');action.textContent='Import CSV';action.onclick=()=>route('Import CSV')}}
 function list(term){const matches=questions.filter(q=>(q.prompt+' '+q.subject).toLowerCase().includes(term.toLowerCase()));document.querySelector('#list').innerHTML=matches.map(q=>`<article class="card question"><small>${esc(q.subject)} · ${esc(q.difficulty)}</small><h3>${esc(q.prompt)}</h3>${hosted?'':`<div class="row actions"><button onclick="edit(${q.id})">Edit</button><button onclick="removeQuestion(${q.id})">Delete</button></div>`}</article>`).join('')||'No matching questions.'}
 async function removeQuestion(id){if(confirm('Delete this question?')){await post('/delete',{id});await load();list(document.querySelector('#search').value)}}
 const options=arr=>arr.map(v=>`<option>${esc(v)}</option>`).join('');
