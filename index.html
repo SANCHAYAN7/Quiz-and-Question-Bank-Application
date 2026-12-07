@@ -392,6 +392,7 @@ function studentPasswordResetView() {
     <p>Your password changes only after your teacher approves the request.</p>
     <form id="student-reset" class="actions">
       <label>Full name <input name="name" autocomplete="name" maxlength="160" required></label>
+      <label>College email <input name="collegeEmail" type="email" autocomplete="email" maxlength="150" placeholder="name@bitcollege.in" required></label>
       <label>MAKAUT roll <input name="makautRoll" inputmode="numeric" pattern="[0-9]{1,20}" maxlength="20" required></label>
       <label>New password <input name="password" type="password" autocomplete="new-password" minlength="12" maxlength="72" required></label>
       <label>Confirm new password <input name="confirmation" type="password" autocomplete="new-password" minlength="12" maxlength="72" required></label>
@@ -403,7 +404,7 @@ function studentPasswordResetView() {
   const button = form.querySelector('button');
   form.onsubmit = async event => {
     event.preventDefault();
-    const {name, makautRoll, password, confirmation} = Object.fromEntries(new FormData(form));
+    const {name, collegeEmail, makautRoll, password, confirmation} = Object.fromEntries(new FormData(form));
     if (password !== confirmation) {
       status.textContent = 'Enter the same new password twice.';
       return;
@@ -413,7 +414,7 @@ function studentPasswordResetView() {
     try {
       const response = await fetch(database + '/functions/v1/quiz-password-request', {
         method: 'POST', headers: {apikey: publicKey, 'Content-Type': 'application/json'},
-        body: JSON.stringify({name, makautRoll, password, confirmation}),
+        body: JSON.stringify({name, collegeEmail, makautRoll, password, confirmation}),
       });
       const result = await response.json();
       if (!response.ok || !result.accepted) throw Error(result.error || 'Could not submit the request.');
@@ -434,6 +435,7 @@ function studentAccountsView() {
     <form id="manage-students" class="actions">
       <label>Teacher admin key <input name="key" type="password" autocomplete="off" required></label>
       <label class="actions">Student ID <select name="student"></select></label>
+      <label class="actions">College email <input name="collegeEmail" type="email" readonly></label>
       <label class="actions">MAKAUT roll <input name="makautRoll" inputmode="numeric" pattern="[0-9]{1,20}" maxlength="20"></label>
       <button type="button" data-action="set-makaut-roll">Save MAKAUT roll</button>
       <div class="row actions">
@@ -455,6 +457,7 @@ function studentAccountsView() {
   const keyField = form.elements.namedItem('key');
   const select = form.elements.namedItem('student');
   const makautField = form.elements.namedItem('makautRoll');
+  const collegeEmailField = form.elements.namedItem('collegeEmail');
   const status = form.querySelector('[role="status"]');
   const download = form.querySelector('#student-download');
   const buttons = [...form.querySelectorAll('[data-action]')];
@@ -522,6 +525,7 @@ function studentAccountsView() {
     select.replaceChildren(...students.map(student => new Option(student.email + ' — ' + student.status, student.email)));
     if (students.some(student => student.email === selected)) select.value = selected;
     makautField.value = students.find(student => student.email === select.value)?.makautRoll || '';
+    collegeEmailField.value = students.find(student => student.email === select.value)?.collegeEmail || '';
   }
 
   async function copyTeacherText(value, message) {
@@ -609,6 +613,7 @@ function studentAccountsView() {
   select.onchange = () => {
     download.replaceChildren();
     makautField.value = students.find(student => student.email === select.value)?.makautRoll || '';
+    collegeEmailField.value = students.find(student => student.email === select.value)?.collegeEmail || '';
     updateButtons();
   };
   updateButtons();
