@@ -19,32 +19,6 @@ const publicKey = "sb_publishable_aV5cqEnDbeXmdM6nn11KTw_OoYFDbol";
 const teacherEmail = 'sanchayan.b1@gmail.com';
 let authToken = hosted ? sessionStorage.getItem('quiznexa-session') : null;
 let teacher = false;
-let googleEnabled = false;
-
-async function initializeAuth() {
-  if (!hosted) return;
-  const callback = new URLSearchParams(location.hash.slice(1));
-  const accessToken = callback.get('access_token');
-  if (accessToken || callback.has('error')) {
-    history.replaceState(null, '', location.pathname + location.search);
-    if (accessToken) {
-      authToken = accessToken;
-      sessionStorage.setItem('quiznexa-session', authToken);
-    }
-  }
-  try {
-    const settings = await supabase('/auth/v1/settings', {}, null);
-    googleEnabled = settings?.external?.google === true;
-  } catch {}
-}
-
-function googleSignIn() {
-  const url = new URL(database + '/auth/v1/authorize');
-  url.searchParams.set('provider', 'google');
-  url.searchParams.set('redirect_to', location.origin);
-  location.assign(url);
-}
-
 
 async function supabase(path, options = {}, token = authToken) {
   const response = await fetch(database + path, {
@@ -66,6 +40,9 @@ async function supabase(path, options = {}, token = authToken) {
   return data;
 }
 
+const studentLogin = /^\d+@quiznexa\.ai$/;
+const examQuestionPath = '/rest/v1/quiz_questions?select=id,subject,difficulty,prompt,a,b,c,d&order=id.desc';
+
 async function load() {
   if (!hosted) {
     const response = await fetch('/state');
@@ -73,14 +50,24 @@ async function load() {
     ({questions,results}=await response.json());
     return;
   }
-  questions = await supabase('/rest/v1/quiz_questions?select=*&order=id.desc', {}, null);
-  results = [];
+
   teacher = false;
+  questions = [];
+  results = [];
   if (!authToken) return;
   try {
-    const profile = await supabase('/auth/v1/user');
-    teacher = profile.email?.toLowerCase() === teacherEmail && Boolean(profile.email_confirmed_at);
-    results = await supabase('/rest/v1/quiz_results?select=id,subject,score,total,created&order=id.desc');
+    const account = await supabase('/auth/v1/user');
+    const email = account.email?.toLowerCase() || '';
+    teacher = email === teacherEmail && Boolean(account.email_confirmed_at);
+    if (!teacher && (!studentLogin.test(email) || account.app_metadata?.role !== 'student')) {
+      authToken = null;
+      sessionStorage.removeItem('quiznexa-session');
+      return;
+    }
+    questions = await supabase(examQuestionPath);
+    if (teacher) {
+      results = await supabase('/rest/v1/quiz_results?select=id,student_id,subject,score,total,created&order=id.desc');
+    }
   } catch (error) {
     if (error.status !== 401) throw error;
     authToken = null;
@@ -89,14 +76,7 @@ async function load() {
 }
 
 function signInView() {
-  main.innerHTML = '<section class="card"><h1>Sign in to Quiznexa</h1><p>Students use Google to sign in. Teachers use their verified account.</p><div id="google-login" class="actions"></div><form class="actions" id="sign-in"><label>Email <input name="email" type="email" autocomplete="email" required></label><label>Password <input name="password" type="password" autocomplete="current-password" minlength="6" required></label><div class="row actions"><button class="primary">Teacher sign in</button></div><p class="actions" id="auth-status" role="status"></p></form></section>';
-  const google = document.querySelector('#google-login');
-  if (googleEnabled) {
-    google.innerHTML = '<button type="button">Continue with Google</button>';
-    google.querySelector('button').onclick = googleSignIn;
-  } else {
-    google.textContent = 'Google sign-in is awaiting configuration.';
-  }
+  main.innerHTML = '<section class="card"><h1>Sign in to Quiznexa</h1><p>Students use their roll-number ID and assigned password. Teachers use their verified account.</p><form class="actions" id="sign-in"><label>Email <input name="email" type="email" autocomplete="email" required></label><label>Password <input name="password" type="password" autocomplete="current-password" minlength="6" required></label><div class="row actions"><button class="primary">Sign in</button></div><p class="actions" id="auth-status" role="status"></p></form></section>';
   document.querySelector('#sign-in').onsubmit = async event => {
     event.preventDefault();
     const form = event.currentTarget;
@@ -105,11 +85,12 @@ function signInView() {
     const buttons = [...form.querySelectorAll('button')];
     buttons.forEach(button => button.disabled = true);
     try {
-      if (String(fields.get('email')).trim().toLowerCase() !== teacherEmail) throw Error('Students sign in with Google.');
+      const email = String(fields.get('email')).trim().toLowerCase();
+      if (email !== teacherEmail && !studentLogin.test(email)) throw Error('Use your roll-number ID, such as 23@quiznexa.ai.');
       const path = '/auth/v1/token?grant_type=password';
       const account = await supabase(path, {
         method: 'POST', readBody: true,
-        body: JSON.stringify({email: fields.get('email'), password: fields.get('password')}),
+        body: JSON.stringify({email, password: fields.get('password')}),
       }, null);
       if (!account?.access_token) {
         status.textContent = 'Could not sign in. Check your email and password.';
@@ -118,7 +99,8 @@ function signInView() {
       authToken = account.access_token;
       sessionStorage.setItem('quiznexa-session', authToken);
       await load();
-      render();
+      if (!authToken) throw Error('This account is not registered for Quiznexa exams.');
+      route(teacher ? 'Overview' : 'Setup');
     } catch (error) {
       status.textContent = error.message;
     } finally {
@@ -167,7 +149,7 @@ function csvImportView() {
       if (!response.ok) throw Error(outcome.error || (response.status === 401 ? 'Sign in again and retry.' : 'CSV upload failed.'));
       form.reset();
       status.textContent = outcome.inserted + ' questions added. ' + outcome.skipped + ' duplicates skipped.';
-      const latestQuestions = await supabase('/rest/v1/quiz_questions?select=*&order=id.desc', {}, null).catch(() => null);
+      const latestQuestions = await supabase(examQuestionPath).catch(() => null);
       if (latestQuestions) questions = latestQuestions;
     } catch (error) {
       status.textContent = error.message;
@@ -190,9 +172,9 @@ async function signOut() {
 }
 
 function exportResults() {
-  const csv = ['Subject,Score,Total,Date', ...results.map(row => {
+  const csv = ['Student ID,Subject,Score,Total,Date', ...results.map(row => {
     const subject = String(row.subject).replace(/^[=+@\-\t\r\n]/, character => "'" + character);
-    return ['"' + subject.replaceAll('"', '""') + '"', row.score, row.total, row.created].join(',');
+    return [row.student_id || '', '"' + subject.replaceAll('"', '""') + '"', row.score, row.total, row.created].join(',');
   })].join('\r\n');
   const url = URL.createObjectURL(new Blob([csv], {type: 'text/csv'}));
   const link = document.createElement('a');
@@ -370,20 +352,108 @@ for (const eventName of ['copy', 'cut', 'paste', 'contextmenu']) {
 }
 window.addEventListener('pagehide', stopExamCamera);
 
+
+async function examAction(action, data, key) {
+  const response = await fetch(database + '/functions/v1/quiz-exams?action=' + action, {
+    method: 'POST',
+    headers: {
+      apikey: publicKey,
+      Authorization: 'Bearer ' + authToken,
+      'Content-Type': 'application/json',
+      ...(key ? {'X-Admin-Key': key} : {}),
+    },
+    body: JSON.stringify(data),
+  });
+  const outcome = await response.json();
+  if (!response.ok) throw Error(outcome.error || outcome.message || 'The request could not be completed.');
+  return outcome;
+}
+
+function downloadStudentLogins(accounts) {
+  const csv = ['student_id,temporary_password', ...accounts.map(account => account.email + ',' + account.password)].join('\r\n');
+  const url = URL.createObjectURL(new Blob([csv], {type: 'text/csv;charset=utf-8'}));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = 'quiznexa-student-logins.csv';
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function studentAccountsView() {
+  if (!teacher) return route('Overview');
+  main.innerHTML = '<section class="card"><h1>Student accounts</h1><p>Create login IDs for the 52 rolls on the supplied roster. Downloaded passwords are shown once. Existing accounts keep their passwords.</p><form id="enroll-students" class="actions"><label>Teacher admin key <input name="key" type="password" autocomplete="off" required></label><div class="actions"><button class="primary">Create student logins and download CSV</button></div><p role="status"></p></form></section>';
+  const form = document.querySelector('#enroll-students');
+  const keyField = form.elements.namedItem('key');
+  for (const eventName of ['copy', 'cut', 'paste', 'drop']) keyField.addEventListener(eventName, event => event.preventDefault());
+  form.onsubmit = async event => {
+    event.preventDefault();
+    const status = form.querySelector('[role="status"]');
+    const button = form.querySelector('button');
+    button.disabled = true;
+    status.textContent = 'Creating student accounts…';
+    try {
+      const batch = await examAction('enroll', {}, keyField.value.trim());
+      form.reset();
+      if (batch.created.length) downloadStudentLogins(batch.created);
+      status.textContent = batch.created.length + ' created, ' + batch.existing.length + ' already present, ' + batch.failed.length + ' failed.';
+      if (batch.created.length) {
+        const retry = document.createElement('button');
+        retry.type = 'button';
+        retry.textContent = 'Download these logins again';
+        retry.onclick = () => downloadStudentLogins(batch.created);
+        status.after(retry);
+      }
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      button.disabled = false;
+    }
+  };
+}
+
+function showExamSubmission(attempt) {
+  main.innerHTML = '<section class="card"><h1>Submitting exam…</h1><p role="status"></p></section>';
+  const panel = main.firstElementChild;
+  const send = async () => {
+    if (!panel.isConnected) return;
+    panel.querySelector('h1').textContent = 'Submitting exam…';
+    const retry = panel.querySelector('button');
+    if (retry) retry.disabled = true;
+    try {
+      await examAction('submit', {attemptId: attempt.attemptId, ids: attempt.items.map(question => question.id), answers: attempt.answers});
+      if (!panel.isConnected) return;
+      panel.innerHTML = '<h1>Exam submitted</h1><p>Your teacher can view the result.</p>';
+      if (teacher) await load().catch(() => {});
+    } catch (error) {
+      if (!panel.isConnected) return;
+      panel.querySelector('h1').textContent = 'Submission could not be confirmed';
+      panel.querySelector('[role="status"]').textContent = error.message;
+      if (retry) retry.disabled = false;
+      else {
+        const button = document.createElement('button');
+        button.textContent = 'Retry submission';
+        button.onclick = send;
+        panel.append(button);
+      }
+    }
+  };
+  void send();
+}
+
 function route(next){if(session&&!confirm('Leave this unfinished quiz?'))return;clearInterval(timer);stopExamCamera();session=null;page=next;render()}
-function render(){nav.innerHTML=['Overview','Question bank','Results',...(hosted?[authToken?'Sign out':'Sign in']:[])].map(x=>`<button aria-current="${x===page}" onclick="this.textContent==='Sign out'?signOut():route(this.textContent)">${x}</button>`).join('');({'Overview':home,'Question bank':bank,'Results':historyView,'Sign in':signInView,'Import CSV':csvImportView,'Setup':setup}[page]||home)()}
-function home(){main.innerHTML=`<section class="hero"><h1>Practice dashboard</h1><p>Build a timed quiz from your question bank.</p><button class="primary" onclick="route('Setup')">Start a quiz →</button></section><div class="stats">${[[questions.length,'Questions'],[subjects().length,'Subjects'],[results.length,'Quizzes completed']].map(([v,k])=>`<div class="stat"><b>${v}</b>${k}</div>`).join('')}</div><div class="columns"><section class="card"><h2>Your subjects</h2>${subjects().map(s=>{const n=questions.filter(q=>q.subject===s).length;return `<div class="item"><div class="row spread"><b>${esc(s)}</b><small>${n} questions</small></div><div class="line"><i style="width:${100*n/questions.length}%"></i></div></div>`}).join('')||'Add a question to get started.'}</section><section class="card"><h2>Recent results</h2>${results.slice(0,3).map(r=>`<div class="item row spread"><b>${esc(r.subject)}</b><span class="tag">${r.score} / ${r.total}</span></div>`).join('')||'<p class="muted">Finish your first quiz to see your score here.</p>'}</section></div>`}
-function bank(){main.innerHTML='<div class="row spread"><h1>Question bank</h1><button class="primary" onclick="edit()">Add question</button></div><div class="toolbar"><input id="search" aria-label="Search questions" placeholder="Search by question or subject"></div><div id="list"></div>';const search=document.querySelector('#search');search.oninput=()=>list(search.value);list('');if(hosted){const action=main.querySelector('button[onclick="edit()"]');action.hidden=!teacher;action.textContent='Import CSV';action.onclick=()=>route('Import CSV')}}
+function render(){nav.innerHTML=(hosted?['Overview',...(teacher?['Question bank','Results','Student accounts']:[]),authToken?'Sign out':'Sign in']:['Overview','Question bank','Results']).map(x=>`<button aria-current="${x===page}" onclick="this.textContent==='Sign out'?signOut():route(this.textContent)">${x}</button>`).join('');({'Overview':home,'Question bank':bank,'Results':historyView,'Sign in':signInView,'Import CSV':csvImportView,'Student accounts':studentAccountsView,'Setup':setup}[page]||home)()}
+function home(){if(hosted&&!teacher){main.innerHTML='<section class="hero"><h1>Quiznexa exams</h1><p>Sign in with your student ID to start a camera-monitored exam.</p><button class="primary" onclick="route(\'Setup\')">' + (authToken?'Start exam':'Sign in') + '</button></section>';return;}main.innerHTML=`<section class="hero"><h1>Practice dashboard</h1><p>Build a timed quiz from your question bank.</p><button class="primary" onclick="route('Setup')">Start a quiz →</button></section><div class="stats">${[[questions.length,'Questions'],[subjects().length,'Subjects'],[results.length,'Quizzes completed']].map(([v,k])=>`<div class="stat"><b>${v}</b>${k}</div>`).join('')}</div><div class="columns"><section class="card"><h2>Your subjects</h2>${subjects().map(s=>{const n=questions.filter(q=>q.subject===s).length;return `<div class="item"><div class="row spread"><b>${esc(s)}</b><small>${n} questions</small></div><div class="line"><i style="width:${100*n/questions.length}%"></i></div></div>`}).join('')||'Add a question to get started.'}</section><section class="card"><h2>Recent results</h2>${results.slice(0,3).map(r=>`<div class="item row spread"><b>${esc(r.subject)}</b><span class="tag">${r.score} / ${r.total}</span></div>`).join('')||'<p class="muted">Finish your first quiz to see your score here.</p>'}</section></div>`}
+function bank(){if(hosted&&!teacher)return route('Overview');main.innerHTML='<div class="row spread"><h1>Question bank</h1><button class="primary" onclick="edit()">Add question</button></div><div class="toolbar"><input id="search" aria-label="Search questions" placeholder="Search by question or subject"></div><div id="list"></div>';const search=document.querySelector('#search');search.oninput=()=>list(search.value);list('');if(hosted){const action=main.querySelector('button[onclick="edit()"]');action.hidden=!teacher;action.textContent='Import CSV';action.onclick=()=>route('Import CSV')}}
 function list(term){const matches=questions.filter(q=>(q.prompt+' '+q.subject).toLowerCase().includes(term.toLowerCase()));document.querySelector('#list').innerHTML=matches.map(q=>`<article class="card question"><small>${esc(q.subject)} · ${esc(q.difficulty)}</small><h3>${esc(q.prompt)}</h3>${hosted?'':`<div class="row actions"><button onclick="edit(${q.id})">Edit</button><button onclick="removeQuestion(${q.id})">Delete</button></div>`}</article>`).join('')||'No matching questions.'}
 async function removeQuestion(id){if(confirm('Delete this question?')){await post('/delete',{id});await load();list(document.querySelector('#search').value)}}
 const options=arr=>arr.map(v=>`<option>${esc(v)}</option>`).join('');
 function edit(id){const q=questions.find(q=>q.id===id)||{};dialog.innerHTML=`<form><h2>${id?'Edit':'Add'} question</h2>${[['subject','Subject'],['difficulty','Difficulty'],['prompt','Question'],...keys.map((k,i)=>[k,'Option '+(i+1)]),['correct','Correct option']].map(([k,label])=>`<label for="f-${k}">${label}</label>${k==='difficulty'||k==='correct'?`<select id="f-${k}" name="${k}">${options(k==='correct'?[1,2,3,4]:['Easy','Medium','Hard'])}</select>`:`<input id="f-${k}" name="${k}" required value="${esc(q[k]||'')}">`}`).join('')}<p class="err" role="alert"></p><div class="row actions"><button class="primary">Save question</button><button type="button" onclick="dialog.close()">Cancel</button></div></form>`;const form=dialog.querySelector('form');if(id){form.elements.correct.value=q.correct;form.elements.difficulty.value=q.difficulty}form.onsubmit=async e=>{e.preventDefault();try{await post('/save',{id,...Object.fromEntries(new FormData(form))});await load();dialog.close();bank()}catch(err){form.querySelector('.err').textContent=err.message}};dialog.showModal()}
-function setup(){main.innerHTML=`<section class="card narrow"><h2>Set up your quiz</h2><form id="setup"><label for="subject">Subject</label><select id="subject">${options(['All',...subjects()])}</select><label for="difficulty">Difficulty</label><select id="difficulty">${options(['All','Easy','Medium','Hard'])}</select><label for="count">Number of questions</label><input type="number" id="count" value="5" min="1" required><p id="available" class="muted"></p><button class="primary actions">Begin practice →</button>${hosted?' <button name="monitored" value="yes" class="actions">Begin camera exam →</button><p class="muted">Camera exams require sign-in. Camera frames are processed on this device.</p><p role="status" id="camera-status"></p>':''}</form></section>`;const form=document.querySelector('#setup'),{subject,difficulty,count}=form.elements;const pool=()=>questions.filter(q=>(subject.value==='All'||q.subject===subject.value)&&(difficulty.value==='All'||q.difficulty===difficulty.value));function update(){let n=pool().length;count.max=n;document.querySelector('#available').textContent=n+' available · 30 seconds per question'}form.onchange=update;update();form.onsubmit=async e=>{e.preventDefault();if(cameraStarting)return;const monitored=e.submitter?.name==='monitored';const items=pool();for(let i=items.length-1;i>0;i--){let j=Math.floor(Math.random()*(i+1));[items[i],items[j]]=[items[j],items[i]]}const chosen=items.slice(0,Number(count.value));if(!chosen.length)return;if(monitored&&!await startExamCamera(form))return;session={items:chosen,subject:subject.value,answers:Array(chosen.length).fill(0),index:0,end:Date.now()+30000*chosen.length};showQuestion();timer=setInterval(tick,250);if(examCamera)examCamera.check=setInterval(checkExamCamera,250)}}
+function setup(){if(hosted&&!authToken){page='Sign in';return render()}main.innerHTML=`<section class="card narrow"><h2>Set up your quiz</h2><form id="setup"><label for="subject">Subject</label><select id="subject">${options(['All',...subjects()])}</select><label for="difficulty">Difficulty</label><select id="difficulty">${options(['All','Easy','Medium','Hard'])}</select><label for="count">Number of questions</label><input type="number" id="count" value="5" min="1" required><p id="available" class="muted"></p>${hosted?'<button class="primary actions">Begin camera exam →</button><p class="muted">Camera exams require sign-in. Camera frames are processed on this device.</p><p role="status" id="camera-status"></p>':'<button class="primary actions">Begin practice →</button>'}</form></section>`;const form=document.querySelector('#setup'),{subject,difficulty,count}=form.elements;const pool=()=>questions.filter(q=>(subject.value==='All'||q.subject===subject.value)&&(difficulty.value==='All'||q.difficulty===difficulty.value));function update(){let n=pool().length;count.max=n;document.querySelector('#available').textContent=n+' available · 30 seconds per question'}form.onchange=update;update();form.onsubmit=async e=>{e.preventDefault();if(cameraStarting)return;const monitored=hosted;const items=pool();for(let i=items.length-1;i>0;i--){let j=Math.floor(Math.random()*(i+1));[items[i],items[j]]=[items[j],items[i]]}const chosen=items.slice(0,Number(count.value));if(!chosen.length)return;if(monitored&&!await startExamCamera(form))return;session={attemptId:hosted?crypto.randomUUID():null,items:chosen,subject:subject.value,answers:Array(chosen.length).fill(0),index:0,end:Date.now()+30000*chosen.length};showQuestion();timer=setInterval(tick,250);if(examCamera)examCamera.check=setInterval(checkExamCamera,250)}}
 function tick(){if(!session||session.paused)return;const seconds=Math.max(0,Math.ceil((session.end-Date.now())/1000));document.querySelector('.clock').textContent=Math.floor(seconds/60)+':'+String(seconds%60).padStart(2,'0');if(!seconds)finish()}
 function showQuestion(){const {items,index,answers}=session,q=items[index];main.innerHTML=`<section class="card narrow"><div class="row spread"><span class="tag">${esc(q.subject)} · ${esc(q.difficulty)}</span><b class="clock" aria-label="Time left"></b></div><div class="line"><i style="width:${100*(index+1)/items.length}%"></i></div><p class="muted">Question ${index+1} of ${items.length}</p><h2>${esc(q.prompt)}</h2>${keys.map((k,i)=>`<button class="option" aria-pressed="${answers[index]===i+1}" onclick="choose(${i+1})"><b>${k.toUpperCase()}</b>${esc(q[k])}</button>`).join('')}<div class="row spread actions"><small>You can leave a question unanswered.</small><button class="primary" onclick="advance()">${index===items.length-1?'Submit quiz':'Next question →'}</button></div></section>`;tick()}
 function choose(answer){session.answers[session.index]=answer;document.querySelectorAll('.option').forEach((el,i)=>el.setAttribute('aria-pressed',i+1===answer))}
 function advance(){if(session.index+1===session.items.length)finish();else{session.index++;showQuestion()}}
-async function finish(){if(!session||session.paused)return;const s=session;session=null;clearInterval(timer);stopExamCamera();const total=s.items.length,score=s.items.filter((q,i)=>q.correct===s.answers[i]).length;main.innerHTML='<p>Saving result…</p>';let saveMessage = '';if(!hosted||authToken){try{await post('/result',{subject:s.subject,total,score});await load()}catch{saveMessage='<p>Your score could not be saved.</p>'}}else{saveMessage='<p><button onclick="route(\'Sign in\')">Sign in</button> to save future scores.</p>'}main.innerHTML=`<section class="hero"><h1>${score} / ${total}</h1><p>${pct({total,score})}% correct · ${total-score} incorrect or skipped</p><button class="primary" onclick="route('Setup')">Practice again</button></section>${saveMessage}<h2 class="actions">Answer review</h2>${s.items.map((q,i)=>`<article class="card question"><span class="tag">${s.answers[i]===q.correct?'Correct':s.answers[i]?'Incorrect':'Skipped'}</span><h3>${esc(q.prompt)}</h3><p>Your answer: ${s.answers[i]?esc(q[keys[s.answers[i]-1]]):'Skipped'}</p><p>Correct answer: ${esc(q[keys[q.correct-1]])}</p></article>`).join('')}`}
-function historyView(){if(hosted&&!authToken)return signInView();main.innerHTML=`<div class="row spread"><h1>Quiz results</h1>${hosted?'<button onclick="exportResults()">Export CSV ↓</button>':'<a class="button" href="/results.csv">Export CSV ↓</a>'}</div><section class="card actions">${results.length?`<h2>Recent scores</h2><div class="chart">${results.slice(0,8).reverse().map(r=>`<div class="bar" style="height:${Math.max(2,pct(r)*.8)}px"><small>${pct(r)}%</small></div>`).join('')}</div><div class="tablewrap"><table><thead><tr><th>Subject</th><th>Score</th><th>Accuracy</th><th>Date (UTC)</th></tr></thead><tbody>${results.map(r=>`<tr><td>${esc(r.subject)}</td><td>${r.score}/${r.total}</td><td>${pct(r)}%</td><td>${esc(r.created)}</td></tr>`).join('')}</tbody></table></div>`:'<h2>No results yet</h2><p>Complete a quiz to see your score and review your progress.</p><button class="primary actions" onclick="route(\'Setup\')">Start a quiz</button>'}</section>`}
-initializeAuth().then(load).then(render).catch(()=>main.textContent='Could not load the question bank. Refresh and try again.');
+async function finish(){if(!session||session.paused)return;const s=session;session=null;clearInterval(timer);stopExamCamera();if(hosted){showExamSubmission(s);return;}const total=s.items.length,score=s.items.filter((q,i)=>q.correct===s.answers[i]).length;main.innerHTML='<p>Saving result…</p>';let saveMessage = '';if(!hosted||authToken){try{await post('/result',{subject:s.subject,total,score});await load()}catch{saveMessage='<p>Your score could not be saved.</p>'}}else{saveMessage='<p><button onclick="route(\'Sign in\')">Sign in</button> to save future scores.</p>'}main.innerHTML=`<section class="hero"><h1>${score} / ${total}</h1><p>${pct({total,score})}% correct · ${total-score} incorrect or skipped</p><button class="primary" onclick="route('Setup')">Practice again</button></section>${saveMessage}<h2 class="actions">Answer review</h2>${s.items.map((q,i)=>`<article class="card question"><span class="tag">${s.answers[i]===q.correct?'Correct':s.answers[i]?'Incorrect':'Skipped'}</span><h3>${esc(q.prompt)}</h3><p>Your answer: ${s.answers[i]?esc(q[keys[s.answers[i]-1]]):'Skipped'}</p><p>Correct answer: ${esc(q[keys[q.correct-1]])}</p></article>`).join('')}`}
+function historyView(){if(hosted&&!teacher)return route('Overview');main.innerHTML=`<div class="row spread"><h1>Quiz results</h1>${hosted?'<button onclick="exportResults()">Export CSV ↓</button>':'<a class="button" href="/results.csv">Export CSV ↓</a>'}</div><section class="card actions">${results.length?`<h2>Recent scores</h2><div class="chart">${results.slice(0,8).reverse().map(r=>`<div class="bar" style="height:${Math.max(2,pct(r)*.8)}px"><small>${pct(r)}%</small></div>`).join('')}</div><div class="tablewrap"><table><thead><tr>${hosted?'<th>Student ID</th>':''}<th>Subject</th><th>Score</th><th>Accuracy</th><th>Date (UTC)</th></tr></thead><tbody>${results.map(r=>`<tr>${hosted?`<td>${esc(r.student_id||'—')}</td>`:''}<td>${esc(r.subject)}</td><td>${r.score}/${r.total}</td><td>${pct(r)}%</td><td>${esc(r.created)}</td></tr>`).join('')}</tbody></table></div>`:'<h2>No results yet</h2><p>Complete a quiz to see your score and review your progress.</p><button class="primary actions" onclick="route(\'Setup\')">Start a quiz</button>'}</section>`}
+load().then(render).catch(()=>main.textContent='Could not load the question bank. Refresh and try again.');
 </script></html>
