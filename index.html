@@ -447,7 +447,7 @@ function studentAccountsView() {
         <button type="button" data-action="suspend">Suspend</button>
         <button type="button" data-action="reactivate">Reactivate</button>
       </div>
-      <div class="actions"><button type="button" data-action="enroll">Create missing student logins</button></div>
+      <div class="row actions"><button type="button" data-action="enroll">Create missing student logins</button><button type="button" data-action="reset-class-passwords">Reset all to short passwords</button></div>
       <p class="actions" role="status"></p>
       <div id="student-download"></div>
     </form>
@@ -534,6 +534,7 @@ function studentAccountsView() {
       const allowed = {
         enroll: students.some(student => student.status === 'pending'),
         'enroll-one': selected?.status === 'pending',
+        'reset-class-passwords': students.some(student => student.status !== 'pending'),
         'set-makaut-roll': Boolean(selected),
         'student-password': selected && selected.status !== 'pending',
         'reset-password': selected && selected.status !== 'pending',
@@ -603,6 +604,7 @@ function studentAccountsView() {
       const prompts = {
         enroll: 'Create login IDs and passwords for all pending students?',
         'enroll-one': 'Create the login ID and password for ' + email + '?',
+        'reset-class-passwords': 'Replace all student passwords with first name + two random digits + @ + class roll? Old passwords will stop working. Download the new list after the reset.',
         'reset-password': 'Reset the password for ' + email + '? The old password will stop working.',
         suspend: 'Suspend sign-in for ' + email + '?',
         reactivate: 'Restore sign-in for ' + email + '?',
@@ -616,7 +618,14 @@ function studentAccountsView() {
         const result = await examAction(action, {email, makautRoll}, keyField.value.trim());
         keyField.value = '';
         if (!form.isConnected) return;
-        if (action === 'enroll' || action === 'enroll-one') {
+        if (action === 'reset-class-passwords') {
+          if (result.updated.length) {
+            offerDownload(result.updated);
+            downloadStudentLogins(result.updated);
+          }
+          status.textContent = result.updated.length + ' passwords reset, ' + result.failed.length + ' failed, ' + result.missing.length + ' pending account creation.';
+          if (result.updated.some(account => account.retained === false)) status.textContent += ' Download the new list now. Some passwords could not be saved.';
+        } else if (action === 'enroll' || action === 'enroll-one') {
           if (result.created.length) {
             offerDownload(result.created);
             downloadStudentLogins(result.created);
