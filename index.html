@@ -123,9 +123,6 @@ function csvImportView() {
   main.innerHTML = '<section class="card"><h1>Import questions</h1><p>Choose a UTF-8 CSV with up to 500 questions and a file size of 256 KB or less. Existing questions are skipped.</p><p><code>subject,difficulty,prompt,a,b,c,d,correct</code></p><p>Use Easy, Medium, or Hard. Set the correct answer to 1–4 or A–D.</p><form id="csv-import" class="actions"><label>CSV file <input name="csv" type="file" accept=".csv,text/csv" required></label><label>Admin key <input name="key" type="password" autocomplete="off" required></label><div class="actions"><button class="primary">Upload CSV</button></div><p class="actions" id="import-status" role="status"></p></form></section>';
   const form = document.querySelector('#csv-import');
   const keyField = form.elements.namedItem('key');
-  for (const eventName of ['copy', 'cut', 'paste', 'drop']) {
-    keyField.addEventListener(eventName, event => event.preventDefault());
-  }
   form.onsubmit = async event => {
     event.preventDefault();
     const fields = new FormData(form);
@@ -349,11 +346,15 @@ function pauseExam(reason) {
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) pauseExam('The exam tab was left.');
 });
-for (const eventName of ['copy', 'cut', 'paste', 'contextmenu']) {
+for (const eventName of ['copy', 'cut', 'paste', 'drop']) {
   document.addEventListener(eventName, event => {
-    if (examCamera && session && !event.target.closest?.('#resume-exam')) event.preventDefault();
-  });
+    if (hosted && !teacher) event.preventDefault();
+  }, true);
 }
+
+document.addEventListener('contextmenu', event => {
+  if (examCamera && session && !teacher) event.preventDefault();
+});
 window.addEventListener('pagehide', stopExamCamera);
 
 
@@ -392,6 +393,7 @@ function studentAccountsView() {
       <label>Teacher admin key <input name="key" type="password" autocomplete="off" required></label>
       <label class="actions">Student ID <select name="student"></select></label>
       <div class="row actions">
+        <button type="button" id="copy-student-id">Copy student ID</button>
         <button type="button" data-action="student-password">Download saved password</button>
         <button type="button" data-action="reset-password">Reset password</button>
         <button type="button" data-action="suspend">Suspend</button>
@@ -413,7 +415,6 @@ function studentAccountsView() {
   let students = [];
   let busy = true;
 
-  for (const eventName of ['copy', 'cut', 'paste', 'drop']) keyField.addEventListener(eventName, event => event.preventDefault());
   form.onsubmit = event => event.preventDefault();
 
 
@@ -475,12 +476,39 @@ function studentAccountsView() {
     if (students.some(student => student.email === selected)) select.value = selected;
   }
 
+  async function copyTeacherText(value, message) {
+    if (!teacher || !value) return;
+    try {
+      await navigator.clipboard.writeText(value);
+      status.textContent = message;
+    } catch {
+      status.textContent = 'Clipboard access was denied. You can still download the login details.';
+    }
+  }
+
+  form.querySelector('#copy-student-id').onclick = () => {
+    void copyTeacherText(select.value, 'Student ID copied.');
+  };
+
   function offerDownload(accounts) {
     const button = document.createElement('button');
     button.type = 'button';
     button.textContent = accounts.length === 1 ? 'Download new password' : 'Download new student logins';
     button.onclick = () => downloadStudentLogins(accounts);
     download.replaceChildren(button);
+    if (accounts.length === 1) {
+      const copy = document.createElement('button');
+      copy.type = 'button';
+      copy.textContent = 'Copy login details';
+      copy.onclick = () => {
+        if (accounts[0].email !== select.value) {
+          status.textContent = 'Select the student whose login details were retrieved.';
+          return;
+        }
+        void copyTeacherText(accounts[0].email + '\\n' + accounts[0].password, 'Login details copied.');
+      };
+      download.append(copy);
+    }
   }
 
   for (const button of buttons) {
@@ -523,7 +551,10 @@ function studentAccountsView() {
       }
     };
   }
-  select.onchange = updateButtons;
+  select.onchange = () => {
+    download.replaceChildren();
+    updateButtons();
+  };
   updateButtons();
   status.textContent = 'Loading student accounts…';
   refresh().then(() => {status.textContent = '';}).catch(error => {status.textContent = error.message;}).finally(() => {
