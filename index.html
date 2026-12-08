@@ -113,6 +113,7 @@ body:has(#exam-message-panel) main{padding-bottom:105px}
 #exam-message-panel summary{cursor:pointer;font-weight:700}
 .exam-message-list{max-height:36vh;overflow:auto;overflow-wrap:anywhere}
 .exam-alert-photo{display:block;max-width:100%;max-height:50vh;object-fit:contain}
+#exam-attention-warning{max-width:720px;margin:16px auto 0;padding:12px 16px;border:1px solid #b77a28;border-radius:10px;background:#fff2ce;color:#603300;font-weight:650}
 </style>
 <header><div><div class="brand"><span class="quiznexa-logo" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" width="40" height="40" viewBox="0 0 40 40"><defs><linearGradient id="g" x2="1" y2="1" gradientUnits="objectBoundingBox"><stop stop-color="#526dff"/><stop offset="1" stop-color="#2839b5"/></linearGradient></defs><rect width="40" height="40" rx="11" fill="url(#g)"/><circle cx="18.5" cy="18.5" r="9" fill="none" stroke="white" stroke-width="3.5"/><path d="m22 22 8 8" stroke="#b8f5dd" stroke-width="3.5" stroke-linecap="round"/></svg></span>Quiznexa</div><nav aria-label="Workspace"></nav></div></header>
 <main id="main"></main><dialog id="editor"></dialog>
@@ -343,6 +344,7 @@ function stopExamCamera() {
   if (!examCamera) return;
   clearInterval(examCamera.check);
   examCamera.messages?.remove();
+  examCamera.attentionNotice?.remove();
   examCamera.stream.getTracks().forEach(track => track.stop());
   examCamera.video.remove();
   examCamera = null;
@@ -389,7 +391,7 @@ async function startExamCamera(form) {
     document.body.append(video);
     video.srcObject = stream;
     await video.play();
-    examCamera = {stream, video, model, awaySince: null, lastFrame: -1};
+    examCamera = {stream, video, model, awaySince: null, attentionWarnings: 0, lastFrame: -1};
     return true;
   } catch {
     stream?.getTracks().forEach(track => track.stop());
@@ -430,18 +432,37 @@ function checkExamCamera() {
     const eyeY = (face[33].y + face[263].y) / 2;
     const verticalRange = Math.max(face[152].y - eyeY, 0.001);
     const pitch = (nose.y - eyeY) / verticalRange;
-    facingForward = width >= 0.1 && Math.abs(nose.x - midpoint) / width < 0.21 && pitch > 0.08 && pitch < 0.65;
+    facingForward = width >= 0.1 && Math.abs(nose.x - midpoint) / width < 0.27 && pitch > 0.03 && pitch < 0.73;
   }
-  if (facingForward) {
-    examCamera.awaySince = null;
-  } else {
-    examCamera.awaySince ??= now;
-    if (now - examCamera.awaySince > 2500) {
-      pauseExam(faces.length > 1 ? 'More than one face was detected.' : 'Face the screen and stay in the camera frame.');
-    }
-  }
+  const reason = faces.length > 1 ? 'More than one face was detected.' :
+    faces.length === 0 ? 'Your face was out of view.' : 'You appeared to look away from the screen.';
+  trackExamAttention(examCamera, facingForward, now, reason);
 }
 
+function trackExamAttention(camera, facingForward, now, reason) {
+  if (facingForward) {
+    camera.awaySince = null;
+    return;
+  }
+  camera.awaySince ??= now;
+  if (now-camera.awaySince < 20000) return;
+  camera.awaySince = now;
+  camera.attentionWarnings += 1;
+  const count = camera.attentionWarnings;
+  if (count >= 3) {
+    camera.attentionNotice?.remove();
+    pauseExam('Warning 3 of 3. ' + reason + ' The exam is locked until your teacher approves resuming.');
+    return;
+  }
+  if (!camera.attentionNotice) {
+    const banner = document.createElement('div');
+    banner.id = 'exam-attention-warning';
+    banner.setAttribute('role','alert');
+    main.before(banner);
+    camera.attentionNotice = banner;
+  }
+  camera.attentionNotice.textContent = 'Warning ' + count + ' of 3. ' + reason + ' Face the screen to continue.';
+}
 
 let phoneDetector;
 function loadPhoneDetector() {
@@ -651,6 +672,8 @@ function pauseExam(reason) {
   if (!examCamera || !session || session.paused) return;
   const pausedSession=session;
   session.paused=true;
+  examCamera.attentionNotice?.remove();
+  examCamera.attentionNotice=null;
   session.remaining=Math.max(0,session.end-Date.now());
   main.innerHTML='<section class="card narrow"><h2>Exam paused</h2><p role="alert">'+esc(reason)+'</p><p>Resume requires approval from the teacher dashboard.</p><div class="row actions"><button id="check-exam-resume" class="primary">Check teacher approval</button><button id="request-exam-resume">Resend request</button></div><p id="resume-status" role="status"></p></section>';
   const check=main.querySelector('#check-exam-resume');
@@ -687,6 +710,7 @@ function pauseExam(reason) {
       if(!approval.approved){status.textContent='Waiting for your teacher to approve.';return;}
       session.end=Date.now()+session.remaining;
       examCamera.awaySince=null;
+      if (examCamera.attentionWarnings >= 3) examCamera.attentionWarnings=0;
       examCamera.lastFrame=-1;
       session.paused=false;
       showQuestion();
