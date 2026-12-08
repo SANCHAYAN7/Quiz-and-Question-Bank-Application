@@ -8,6 +8,7 @@
 .college-card-frame span.scanning-line::after{content:'';position:absolute;left:0;right:0;top:0;height:3px;background:#4ade80;box-shadow:0 0 9px #4ade80;animation:quiz-card-sweep 2.1s linear forwards}@keyframes quiz-card-sweep{to{top:calc(100% - 3px)}}@media(prefers-reduced-motion:reduce){.college-card-frame span.scanning-line::after{animation:none;top:50%}}
 #reread-card-fields[hidden]{display:none}
 .student-score-graph{display:grid;gap:7px;margin:12px 0}.student-score-graph>div{display:grid;grid-template-columns:84px minmax(60px,1fr) 48px;align-items:center;gap:10px}.score-track{height:12px;border-radius:8px;background:#e2e8f0;overflow:hidden}.score-track>div{height:100%;background:#15803d}
+.teacher-mfa-qr-image{display:block;max-width:100%;height:auto;aspect-ratio:1;padding:8px;background:#fff;margin:8px 0 14px;box-sizing:border-box;image-rendering:pixelated}#teacher-totp-secret{overflow-wrap:anywhere}
 </style>
 <header><div><div class="brand"><span class="mark">◈</span>Quiz Studio</div><nav aria-label="Workspace"></nav></div></header>
 <main id="main"></main><dialog id="editor"></dialog>
@@ -1861,6 +1862,23 @@ function teacherMfaChallengeView() {
   };
 }
 
+function teacherMfaQrSource(payload) {
+  if (typeof payload !== 'string' || !payload || payload.length > 150000) return '';
+  try {
+    let svg = payload.trim();
+    const embedded = /^data:image\/svg\+xml((?:;[^,]*)?),([\s\S]+)$/i.exec(svg);
+    if (embedded) {
+      const [, encoding, body] = embedded;
+      svg = /;base64(?:;|$)/i.test(encoding) ? atob(body) : body.trim().startsWith('<') ? body : decodeURIComponent(body);
+    }
+    const parsed = new DOMParser().parseFromString(svg, 'image/svg+xml');
+    if (parsed.documentElement.localName !== 'svg' || parsed.documentElement.namespaceURI !== 'http://www.w3.org/2000/svg') return '';
+    return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+  } catch {
+    return '';
+  }
+}
+
 function teacherMfaEnroll(panel) {
   if(teacherFactor){panel.textContent='An authenticator is already enabled for the teacher account.';return;}
   panel.innerHTML='<button type="button">Set up authenticator app</button><p role="status"></p>';
@@ -1872,8 +1890,27 @@ function teacherMfaEnroll(panel) {
       const enrollment=await supabase('/auth/v1/factors',{method:'POST',readBody:true,body:JSON.stringify({factor_type:'totp',friendly_name:'Quiznexa Teacher'})});
       if(!panel.isConnected)return;
       if(!enrollment?.id||!enrollment.totp?.secret)throw Error('Could not start authenticator enrollment. Check the Supabase MFA provider setting.');
-      panel.innerHTML='<p>In your authenticator, add a time-based account named Quiznexa Teacher. Enter this setup key and confirm the six-digit code.</p><code id="teacher-totp-secret"></code><form class="actions"><label>Authenticator code <input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required></label><button class="primary actions">Enable MFA</button><p role="status"></p></form>';
+      panel.innerHTML='<div id="teacher-mfa-qr"></div><details><summary>Enter setup key manually</summary><p>Add a time-based account named Quiznexa Teacher.</p><code id="teacher-totp-secret"></code></details><form class="actions"><label>Authenticator code <input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required></label><button class="primary actions">Enable MFA</button><p role="status"></p></form>';
       panel.querySelector('code').textContent=enrollment.totp.secret;
+      const qr=teacherMfaQrSource(enrollment.totp.qr_code);
+      if (qr) {
+        const qrBox=panel.querySelector('#teacher-mfa-qr');
+        const caption=document.createElement('p');
+        caption.textContent='Scan this QR code with your authenticator app.';
+        const image=document.createElement('img');
+        image.className='teacher-mfa-qr-image';
+        image.alt='Quiznexa Teacher authenticator setup QR code';
+        image.width=220;
+        image.height=220;
+        image.src=qr;
+        image.onerror=()=>{
+          qrBox.replaceChildren();
+          panel.querySelector('details').open=true;
+        };
+        qrBox.append(caption,image);
+      } else {
+        panel.querySelector('details').open=true;
+      }
       const form=panel.querySelector('form');
       form.onsubmit=async event=>{
         event.preventDefault();
