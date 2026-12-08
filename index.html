@@ -522,7 +522,8 @@ function profileDetails(student, profile) {
     ['Full name', student.full_name], ['Login ID', profile.student_id], ['Class roll', student.class_roll],
     ['MAKAUT roll', student.makaut_roll], ['College email', student.college_email],
     ['Department', profile.department], ['Semester', profile.semester], ['Section', profile.section],
-    ['Date of birth', profile.date_of_birth], ['Address', profile.address], ['Student phone', profile.student_phone],
+    ['Date of birth', profile.date_of_birth], ['Name read from ID', profile.scanned_name],
+    ['Roll read from ID', profile.scanned_roll], ['Date of birth read from ID', profile.scanned_date_of_birth], ['Address', profile.address], ['Student phone', profile.student_phone],
     ['Father’s name', profile.father_name], ['Father’s phone', profile.father_phone],
     ['Guardian’s name', profile.guardian_name], ['Guardian’s phone', profile.guardian_phone],
   ];
@@ -612,12 +613,13 @@ function captureProfileCard() {
     modal.showModal();
     (async () => {
       try {
-        const camera = await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'},width:{ideal:1600}},audio:false});
+        const camera = await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'user'},width:{ideal:1600}},audio:false});
         if (closed) {
           camera.getTracks().forEach(track => track.stop());
           return;
         }
         stream = camera;
+        video.muted = true;
         video.srcObject = camera;
         await video.play();
         if (!closed) {
@@ -631,23 +633,60 @@ function captureProfileCard() {
   });
 }
 
+
+function matchIdCardName(text, names) {
+  const scan = ' ' + idWords(text) + ' ';
+  const parts = scan.trim().split(/\s+/);
+  return names.find(name => {
+    const normal = idWords(name);
+    if (!normal) return false;
+    if (scan.includes(' ' + normal + ' ')) return true;
+    const target = normal.replaceAll(' ', '');
+    if (target.length < 5) return false;
+    for (let start = 0; start < parts.length; start++) {
+      let candidate = '';
+      for (let index = start; index < parts.length && candidate.length < target.length; index++) {
+        candidate += parts[index];
+        if (candidate === target) return true;
+      }
+    }
+    return false;
+  });
+}
+
+function cardDateOfBirth(text) {
+  const match = text.match(/(?:\bD\s*\.?\s*O\s*\.?\s*B\b\.?|\bDATE\s+OF\s+BIRTH\b|\bBIRTH\s+DATE\b)\s*[:.\-–—]?\s*(\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{1,2}\s*[-/. ]\s*(?:\d{1,2}|[a-z]{3,9})\s*[-/. ]\s*\d{4})/i);
+  if (!match) return '';
+  const tokens = match[1].split(/[\s/.-]+/);
+  const [year, month, day] = tokens[0].length === 4 ? tokens : [tokens[2], tokens[1], tokens[0]];
+  const months = ['jan','feb','mar','apr','may','jun','jul','aug','sep','oct','nov','dec'];
+  const monthNumber = /^\d+$/.test(month) ? Number(month) : months.indexOf(month.toLowerCase().slice(0,3)) + 1;
+  const iso = year + '-' + String(monthNumber).padStart(2,'0') + '-' + day.padStart(2,'0');
+  const date = new Date(iso);
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0,10) === iso &&
+    iso >= '1900-01-01' && iso <= new Date().toISOString().slice(0,10) ? iso : '';
+}
+
 function readCardFields(text, student) {
   const lines = text.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
   const readLabel = label => {
-    const pattern = new RegExp('^(?:' + label + ')\\s*[:.–—-]?\\s*(.{1,80})$', 'i');
-    return lines.map(line => line.match(pattern)?.[1]?.trim()).find(Boolean) || '';
+    const pattern = new RegExp('^(?:' + label + ')\\b\\.?\\s*[:.–—-]?\\s*(.*)$', 'i');
+    for (let index = 0; index < lines.length; index++) {
+      const match = lines[index].match(pattern);
+      if (!match) continue;
+      const value = match[1].trim() || lines[index + 1] || '';
+      if (value && value.length <= 80 && !/^(?:name|roll|dob|department|semester|section)\s*:/i.test(value)) return value;
+    }
+    return '';
   };
   const words = ' ' + idWords(text) + ' ';
-  const rosterName = student.full_name || '';
-  const name = rosterName && words.includes(' ' + idWords(rosterName) + ' ') ? rosterName :
-    readLabel('(?:student\\s+)?name');
+  const name = matchIdCardName(text, [student.full_name || '']) || readLabel('(?:student\\s+)?name');
   const roll = [student.makaut_roll, student.class_roll].find(value => value && words.includes(' ' + idWords(String(value)) + ' ')) ||
-    readLabel('(?:MAKAUT\\s+|university\\s+)?roll(?:\\s+no\\.?)?');
+    readLabel('(?:MAKAUT\\s+|university\\s+)?roll(?:\\s+(?:no|number))?');
   return {
-    name, roll,
-    department: readLabel('(?:department|course|branch|programme|program)\\b'),
-    semester: readLabel('(?:semester|sem\\.?)\\b'),
-    section: readLabel('section\\b'),
+    name, roll, dob: cardDateOfBirth(text),
+    department: readLabel('(?:department|course|branch|programme|program)'),
+    semester: readLabel('(?:semester|sem)'), section: readLabel('section'),
   };
 }
 
@@ -662,6 +701,54 @@ async function recognizeProfileCard(card, student) {
   }
 }
 
+
+function chooseCardPortrait(source) {
+  const modal = document.createElement('dialog');
+  modal.className = 'id-scan-dialog';
+  modal.innerHTML = `<h2>Crop the ID portrait</h2><p>Tap the center of the portrait on the card. Adjust the crop size.</p>
+    <div style="position:relative"><img alt="Captured ID card" style="display:block;width:100%"><span aria-hidden="true" style="position:absolute;border:3px solid #21c063;pointer-events:none"></span></div>
+    <label>Crop size <input type="range" min="12" max="85" value="35"></label>
+    <div class="row actions"><button type="button" class="primary">Use portrait</button><button type="button" data-cancel>Cancel</button></div>`;
+  document.body.append(modal);
+  const image = modal.querySelector('img');
+  const box = modal.querySelector('span');
+  const slider = modal.querySelector('input');
+  let centerX = 0.25, centerY = 0.5;
+  let result = null;
+  function position(width, height) {
+    const side = Math.min(width, height) * Number(slider.value) / 100;
+    return [Math.max(0, Math.min(width-side, centerX*width-side/2)), Math.max(0, Math.min(height-side, centerY*height-side/2)), side];
+  }
+  function paint() {
+    const [x,y,side] = position(image.clientWidth,image.clientHeight);
+    Object.assign(box.style,{left:x+'px',top:y+'px',width:side+'px',height:side+'px'});
+  }
+  image.onload = paint;
+  image.src = source;
+  image.onclick = event => {
+    const rect = image.getBoundingClientRect();
+    centerX = (event.clientX - rect.left) / rect.width;
+    centerY = (event.clientY - rect.top) / rect.height;
+    paint();
+  };
+  slider.oninput = paint;
+  modal.querySelector('[data-cancel]').onclick = () => modal.close();
+  modal.querySelector('button.primary').onclick = () => {
+    if (!image.naturalWidth) return;
+    const [x,y,side] = position(image.naturalWidth,image.naturalHeight);
+    const frame = document.createElement('canvas');
+    frame.width = frame.height = Math.max(1,Math.min(360,Math.round(side)));
+    frame.getContext('2d').drawImage(image,x,y,side,side,0,0,frame.width,frame.height);
+    result = frame.toDataURL('image/jpeg',0.78);
+    modal.close();
+  };
+  return new Promise(resolve => {
+    modal.addEventListener('close',() => { modal.remove(); resolve(result); },{once:true});
+    modal.showModal();
+    paint();
+  });
+}
+
 function renderStudentProfile(panel, student, profile) {
   const editable = profile.status === 'draft' || profile.status === 'changes_requested';
   panel.innerHTML = `<div class="row spread"><h1>My profile</h1><strong class="tag">${esc(profileStatus[profile.status])}</strong></div>
@@ -673,6 +760,7 @@ function renderStudentProfile(panel, student, profile) {
       <p>Capture the card with the live camera. Check the detected portrait and details before submitting.</p>
       <button type="button" id="scan-profile-card">Open live ID camera</button>
       <div id="scanned-card-details" class="actions"></div>
+      <button type="button" id="manual-profile-portrait" hidden>Crop portrait manually</button>
       <div class="profile-form-fields">
         <label>Department <input name="department" maxlength="80" value="${esc(profile.department)}"></label>
         <label>Semester <input name="semester" maxlength="80" value="${esc(profile.semester)}"></label>
@@ -686,10 +774,20 @@ function renderStudentProfile(panel, student, profile) {
   if (!form) return;
   let cardImage = null;
   let profilePhoto = null;
+  let scanned = {};
   const status = form.querySelector('[role="status"]');
   const save = form.querySelector('button[type=submit]');
   const scan = form.querySelector('#scan-profile-card');
   const detected = form.querySelector('#scanned-card-details');
+  const manual = form.querySelector('#manual-profile-portrait');
+  manual.onclick = async () => {
+    if (!cardImage) return;
+    const cropped = await chooseCardPortrait(cardImage);
+    if (!cropped || !form.isConnected) return;
+    profilePhoto = cropped;
+    profileImages(panel, {...profile, card_image:cardImage, profile_photo:profilePhoto});
+    status.textContent = 'Portrait cropped. Check the details and submit.';
+  };
   save.disabled = true;
   scan.onclick = async () => {
     scan.disabled = true;
@@ -699,6 +797,8 @@ function renderStudentProfile(panel, student, profile) {
       if (!capture || !form.isConnected) return;
       cardImage = capture;
       profilePhoto = null;
+      scanned = {};
+      manual.hidden = true;
       detected.replaceChildren();
       status.textContent = 'Reading card details and cropping the portrait on this device…';
       profileImages(panel, {...profile, card_image:cardImage, profile_photo:null});
@@ -707,18 +807,20 @@ function renderStudentProfile(panel, student, profile) {
       ]);
       if (!form.isConnected) return;
       if (portrait.status === 'fulfilled') profilePhoto = portrait.value;
+      manual.hidden = false;
       if (textResult.status === 'fulfilled') {
         const fields = textResult.value;
+        scanned = {name:fields.name, roll:String(fields.roll || ''), dob:fields.dob};
         for (const key of ['department','semester','section']) {
           if (fields[key]) form.elements.namedItem(key).value = fields[key];
         }
         detected.innerHTML = '<p><strong>Card scan</strong></p><p>Name ' + esc(fields.name || 'Not read') +
-          ' · Roll ' + esc(fields.roll || 'Not read') + '</p>';
+          ' · Roll ' + esc(fields.roll || 'Not read') + '</p><label>Date of birth read from card <input name="scannedDob" type="date" value="' + esc(fields.dob || '') + '"></label>';
       }
       profileImages(panel, {...profile, card_image:cardImage, profile_photo:profilePhoto});
       const notes = [];
       if (textResult.status === 'rejected') notes.push('Card text could not be read.');
-      if (!profilePhoto) notes.push('The portrait could not be cropped. Rescan with a clearer view of the portrait.');
+      if (!profilePhoto) notes.push('The portrait could not be cropped. Use Crop portrait manually or rescan with a clearer view.');
       status.textContent = notes.length ? notes.join(' ') : 'Check the cropped portrait and detected details before submitting.';
     } catch (error) {
       status.textContent = error.message || 'Could not capture the ID card.';
@@ -737,7 +839,7 @@ function renderStudentProfile(panel, student, profile) {
     save.disabled = true;
     status.textContent = 'Submitting for review…';
     try {
-      const submitted = await examAction('profile-submit', {cardImage, profilePhoto, department, semester, section});
+      const submitted = await examAction('profile-submit', {cardImage, profilePhoto, department, semester, section, scanned:{...scanned,dob:form.elements.namedItem('scannedDob')?.value || scanned.dob || ''}});
       if (panel.isConnected) renderStudentProfile(panel, student, submitted.profile);
     } catch (error) {
       status.textContent = error.message;
@@ -1430,8 +1532,7 @@ async function verifyLiveExamId(form, attemptId) {
         }
         const {data} = await worker.recognize(frame);
         if (closed) return;
-        const scan = ' ' + idWords(data.text) + ' ';
-        const match = names.find(name => idWords(name) && scan.includes(' ' + idWords(name) + ' '));
+        const match = matchIdCardName(data.text, names);
         if (!match) {
           status.textContent = 'The name could not be matched. Improve the lighting, move the card closer, and scan again.';
           return;
@@ -1452,12 +1553,13 @@ async function verifyLiveExamId(form, attemptId) {
     modal.showModal();
     (async () => {
       try {
-        const camera = await navigator.mediaDevices.getUserMedia({video: {facingMode:{ideal:'environment'},width:{ideal:1280}},audio:false});
+        const camera = await navigator.mediaDevices.getUserMedia({video: {facingMode:{ideal:'user'},width:{ideal:1280}},audio:false});
         if (closed) {
           camera.getTracks().forEach(track => track.stop());
           return;
         }
         stream = camera;
+        video.muted = true;
         video.srcObject = camera;
         await video.play();
         if (!closed) {
