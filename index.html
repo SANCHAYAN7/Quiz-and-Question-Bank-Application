@@ -638,6 +638,87 @@ function cameraCardQuality(gray, width, height, previous) {
   };
 }
 
+
+let preferredIdCamera = 'user';
+
+function attachIdCamera(modal, video, capture, status, width, onReady, onStop=()=>{}) {
+  const toggle = modal.querySelector('[data-switch-camera]');
+  let activeFacing = preferredIdCamera;
+  let stream;
+  let closed = false;
+  let switching = false;
+  const stop = () => {
+    onStop();
+    stream?.getTracks().forEach(track => track.stop());
+    stream = undefined;
+    video.srcObject = null;
+  };
+  function label() {
+    toggle.textContent = activeFacing === 'environment' ? 'Use front camera' : 'Use back camera';
+  }
+  async function requestCamera(facing, exact) {
+    const camera = await navigator.mediaDevices.getUserMedia({
+      video:{facingMode:exact ? {exact:facing} : {ideal:facing}, width:{ideal:width}}, audio:false,
+    });
+    if (closed) {
+      camera.getTracks().forEach(track => track.stop());
+      return false;
+    }
+    stream = camera;
+    const track = stream.getVideoTracks()[0];
+    if (track?.getCapabilities?.()?.focusMode?.includes('continuous')) {
+      await track.applyConstraints({advanced:[{focusMode:'continuous'}]}).catch(()=>{});
+    }
+    if (closed) return false;
+    video.muted = true;
+    video.srcObject = stream;
+    await video.play();
+    if (closed) return false;
+    activeFacing = track?.getSettings?.().facingMode || facing;
+    preferredIdCamera = activeFacing;
+    label();
+    capture.disabled = false;
+    onReady();
+    return true;
+  }
+  async function open(facing, exact, restore) {
+    if (switching || closed) return;
+    switching = true;
+    toggle.disabled = true;
+    capture.disabled = true;
+    status.textContent = 'Opening camera…';
+    stop();
+    try {
+      await requestCamera(facing,exact);
+    } catch {
+      stop();
+      if (closed) return;
+      if (restore) {
+        try {
+          if (await requestCamera(restore,false)) {
+            status.textContent = 'That camera is unavailable. The previous camera was restored.';
+            return;
+          }
+        } catch {
+          stop();
+        }
+      }
+      if (!closed) status.textContent = 'Camera unavailable. Allow access or try the other camera.';
+    } finally {
+      switching = false;
+      if (!closed) toggle.disabled = false;
+    }
+  }
+  label();
+  toggle.onclick = () => {
+    const next = activeFacing === 'environment' ? 'user' : 'environment';
+    void open(next, true, stream ? activeFacing : undefined);
+  };
+  modal.addEventListener('close', () => {closed = true; stop();}, {once:true});
+  void open(activeFacing,activeFacing === 'environment',activeFacing === 'environment' ? 'user' : undefined);
+  return toggle;
+}
+
 function captureProfileCard() {
   const modal = document.createElement('dialog');
   modal.className = 'id-scan-dialog';
@@ -646,7 +727,7 @@ function captureProfileCard() {
     <p>Fit all four edges inside the frame and hold still. A clear, steady card is captured automatically.</p>
     <div class="college-card-frame"><video autoplay muted playsinline aria-label="Live college ID camera"></video><span aria-hidden="true"></span></div>
     <div class="row actions"><button type="button" class="primary" disabled>Capture ID card</button>
-    <button type="button" data-cancel>Cancel</button></div><p role="status">Starting camera…</p>`;
+    <button type="button" data-switch-camera>Use back camera</button><button type="button" data-cancel>Cancel</button></div><p role="status">Starting camera…</p>`;
   document.body.append(modal);
   const video = modal.querySelector('video');
   const capture = modal.querySelector('button.primary');
@@ -669,7 +750,7 @@ function captureProfileCard() {
   video.addEventListener('resize', positionGuide);
   const status = modal.querySelector('[role="status"]');
   return new Promise(resolve => {
-    let stream, image, closed = false, timer, previousFrame, steadySince = 0;
+    let image, closed = false, timer, previousFrame, steadySince = 0;
     const sample = document.createElement('canvas');
     sample.width = 108;
     sample.height = 152;
@@ -677,7 +758,6 @@ function captureProfileCard() {
     modal.addEventListener('close', () => {
       closed = true;
       clearInterval(timer);
-      stream?.getTracks().forEach(track => track.stop());
       modal.remove();
       resolve(image || null);
     }, {once:true});
@@ -735,27 +815,15 @@ function captureProfileCard() {
       if (status.textContent !== message) status.textContent=message;
     }
     modal.showModal();
-    (async () => {
-      try {
-        const camera = await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'user'},width:{ideal:1600}},audio:false});
-        if (closed) {
-          camera.getTracks().forEach(track => track.stop());
-          return;
-        }
-        stream = camera;
-        video.muted = true;
-        video.srcObject = camera;
-        await video.play();
-        if (!closed) {
-          positionGuide();
-          status.textContent = 'Position the card so the portrait and text are both visible.';
-          capture.disabled = false;
-          if (context) timer = setInterval(inspectFrame,170);
-        }
-      } catch {
-        if (!closed) status.textContent = 'Camera unavailable. Allow camera access and open the live scan again.';
-      }
-    })();
+    attachIdCamera(modal,video,capture,status,1600,()=>{
+      positionGuide();
+      status.textContent = 'Position the card so the portrait and text are both visible.';
+      if (context) timer = setInterval(inspectFrame,170);
+    },()=>{
+      clearInterval(timer);
+      previousFrame = null;
+      steadySince = 0;
+    });
   });
 }
 
@@ -1752,20 +1820,18 @@ async function verifyLiveExamId(form, attemptId) {
     <p>Hold the card close to the camera so your full name is clear. The image is read on this device.</p>
     <video playsinline autoplay muted aria-label="Live ID card camera"></video>
     <div class="row actions"><button type="button" class="primary" disabled>Scan and confirm name</button>
-    <button type="button" data-cancel>Cancel</button></div><p role="status">Starting camera…</p>`;
+    <button type="button" data-switch-camera>Use back camera</button><button type="button" data-cancel>Cancel</button></div><p role="status">Starting camera…</p>`;
   document.body.append(modal);
   const video = modal.querySelector('video');
   const start = modal.querySelector('button.primary');
   const status = modal.querySelector('[role="status"]');
   return await new Promise(resolve => {
-    let stream;
     let worker;
     let verified = false;
     let closed = false;
     let scanning = false;
     modal.addEventListener('close', () => {
       closed = true;
-      stream?.getTracks().forEach(track => track.stop());
       if (worker) void worker.terminate().catch(() => {});
       modal.remove();
       resolve(verified);
@@ -1774,6 +1840,7 @@ async function verifyLiveExamId(form, attemptId) {
     start.onclick = async () => {
       if (scanning || !video.videoWidth) return;
       scanning = true;
+      switchButton.disabled = true;
       start.disabled = true;
       status.textContent = 'Reading the name on your card…';
       const frame = document.createElement('canvas');
@@ -1808,29 +1875,16 @@ async function verifyLiveExamId(form, attemptId) {
       } finally {
         frame.width = frame.height = 0;
         scanning = false;
-        if (!closed) start.disabled = false;
+        if (!closed) {
+          start.disabled = false;
+          switchButton.disabled = false;
+        }
       }
     };
     modal.showModal();
-    (async () => {
-      try {
-        const camera = await navigator.mediaDevices.getUserMedia({video: {facingMode:{ideal:'user'},width:{ideal:1280}},audio:false});
-        if (closed) {
-          camera.getTracks().forEach(track => track.stop());
-          return;
-        }
-        stream = camera;
-        video.muted = true;
-        video.srcObject = camera;
-        await video.play();
-        if (!closed) {
-          status.textContent = 'Position your college ID in the camera and scan when ready.';
-          start.disabled = false;
-        }
-      } catch {
-        if (!closed) status.textContent = 'Camera unavailable. Allow camera access and reopen the scan.';
-      }
-    })();
+    const switchButton=attachIdCamera(modal,video,start,status,1280,()=>{
+      status.textContent = 'Position your college ID in the camera and scan when ready.';
+    });
   });
 }
 
