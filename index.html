@@ -125,6 +125,49 @@ body:has(#exam-message-panel) main{padding-bottom:105px}
 .header-avatar img{display:block;width:100%;height:100%;border-radius:inherit;object-fit:cover}
 .header-avatar .photo-check{position:absolute;bottom:-2px;right:-2px;display:grid;place-items:center;width:17px;height:17px;border:1px solid white;border-radius:50%;background:#13734c;color:white;font-size:11px}
 @media(max-width:850px){header>div nav{order:3;width:100%}.header-account-copy{max-width:40vw}}
+
+/* Ambient light and pointer response */
+:root{--canvas:#eef3fc;--shadow:0 12px 34px #1d326512}
+body::before{content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;background:
+  radial-gradient(ellipse at 8% 0%,#c9d7ff 0%,transparent 48%),
+  radial-gradient(ellipse at 95% 88%,#ccf0ed 0%,transparent 42%),
+  linear-gradient(145deg,#f1f5ff,#eef4fb 56%,#f3f9fb)}
+body{isolation:isolate}
+header{position:relative;background:
+  radial-gradient(ellipse 380px 125px at var(--light-x,80%) var(--light-y,10%),#526dff3d,transparent 100%),
+  linear-gradient(110deg,#101a32,#19284f);box-shadow:0 8px 28px #111f4422}
+.hero{background:
+  radial-gradient(ellipse 440px 290px at var(--light-x,75%) var(--light-y,20%),#7f97ff88,transparent 76%),
+  linear-gradient(120deg,#132442 12%,#253d92 70%,#3049a2)}
+.hero::after{
+  inset:-70% -25% -80% 43%;
+  background:repeating-radial-gradient(ellipse at 66% 45%,transparent 0 20px,#a9c2ff48 21px 22px,transparent 23px 40px);
+  animation:hero-lines 12s ease-in-out infinite alternate
+}
+@keyframes hero-lines{from{transform:translate(-3%,-2%) rotate(-19deg)}to{transform:translate(4%,4%) rotate(-12deg)}}
+.card,.stat{background:linear-gradient(155deg,#fff 65%,#f5f8ff);border-color:#d8e3f5}
+.student-blocks button{background:
+  radial-gradient(circle 135px at var(--light-x,50%) var(--light-y,50%),#c4d4ff70,transparent 90%),
+  #f8faff;transition:box-shadow .18s ease,transform .18s ease,border-color .18s ease}
+.student-blocks button[aria-current=true]{background:#edf1ff;border-color:#8195ef}
+@media(hover:hover) and (pointer:fine){
+  .student-blocks button:hover{transform:translateY(-2px);box-shadow:0 9px 20px #344dad20}
+  .hero .primary:hover{box-shadow:0 8px 24px #0d1a4080}
+}
+.exam-paper{background:#fff;border-top:3px solid #526dff;max-width:820px}
+.exam-paper .clock{display:inline-flex;align-items:center;justify-content:center;min-width:83px;padding:6px 12px;border:1px solid #d8e1ff;border-radius:10px;background:#eef2ff;color:#253bb7;font-size:1.2rem;font-variant-numeric:tabular-nums}
+.exam-paper .line{margin:17px 0}
+.exam-paper .line i{background:linear-gradient(90deg,#425fe3,#6786f7)}
+.exam-paper h2{margin:8px 0 19px}
+.exam-paper .option{border-color:#d8e1f2;border-radius:12px;min-height:52px}
+.exam-paper .option b{display:inline-grid;place-items:center;width:28px;height:28px;margin-right:12px;border-radius:8px;background:#eaf0ff;color:#354ca1}
+.exam-paper .option[aria-pressed=true]{border-color:#526dff;background:#edf2ff;box-shadow:0 0 0 1px #526dff55}
+.exam-paper .option[aria-pressed=true] b{background:#304bd9;color:#fff}
+body:has(.exam-paper) header{background:linear-gradient(110deg,#101a32,#19284f)}
+@media(prefers-reduced-motion:reduce){
+  .hero::after{animation:none;transform:rotate(-15deg)}
+  .student-blocks button,.student-blocks button:hover{transform:none;transition:none}
+}
 </style>
 <header><div><div class="brand"><span class="quiznexa-logo" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" width="40" height="40" viewBox="0 0 40 40"><defs><linearGradient id="g" x2="1" y2="1" gradientUnits="objectBoundingBox"><stop stop-color="#526dff"/><stop offset="1" stop-color="#2839b5"/></linearGradient></defs><rect width="40" height="40" rx="11" fill="url(#g)"/><circle cx="18.5" cy="18.5" r="9" fill="none" stroke="white" stroke-width="3.5"/><path d="m22 22 8 8" stroke="#b8f5dd" stroke-width="3.5" stroke-linecap="round"/></svg></span>Quiznexa</div><nav aria-label="Workspace"></nav><button type="button" id="header-account" class="header-account" hidden></button></div></header>
 <main id="main"></main><dialog id="editor"></dialog>
@@ -185,6 +228,29 @@ async function supabase(path, options = {}, token = authToken) {
 
 const studentLogin = /^[a-z]+\d+@quiznexa\.ai$/;
 const examQuestionPath = '/rest/v1/quiz_questions?select=id,subject,difficulty,prompt,a,b,c,d&order=id.desc';
+
+const themeMotion = matchMedia('(prefers-reduced-motion: reduce)');
+let themeFrame = 0;
+let themePointer;
+
+function followThemePointer(event) {
+  if (themeMotion.matches || session) return;
+  const surface = event.target.closest?.('.hero, header, .student-blocks button');
+  if (!surface) return;
+  themePointer = {surface,x:event.clientX,y:event.clientY};
+  if (themeFrame) return;
+  themeFrame = requestAnimationFrame(() => {
+    themeFrame = 0;
+    if (themeMotion.matches || session || !themePointer?.surface.isConnected) return;
+    const {surface,x,y} = themePointer;
+    const rect = surface.getBoundingClientRect();
+    surface.style.setProperty('--light-x',(x-rect.left)+'px');
+    surface.style.setProperty('--light-y',(y-rect.top)+'px');
+  });
+}
+
+document.addEventListener('pointermove',followThemePointer,{passive:true});
+document.addEventListener('pointerdown',followThemePointer,{passive:true});
 
 async function load() {
   if (!hosted) {
@@ -3781,7 +3847,7 @@ function scheduledExamJoin(exam) {
 
 function setupForm(){main.innerHTML=`<section class="card narrow"><h2>Set up your quiz</h2><form id="setup"><label for="subject">Subject</label><select id="subject">${options(['All',...subjects()])}</select><label for="difficulty">Difficulty</label><select id="difficulty">${options(['All','Easy','Medium','Hard'])}</select><label for="count">Number of questions</label><input type="number" id="count" value="5" min="1" required><p id="available" class="muted"></p>${hosted?'<button class="primary actions">Begin camera exam →</button><p class="muted">Camera exams require sign-in. Camera and microphone checks run on this device. Audio is not recorded or uploaded. If a possible phone is detected, a snapshot is sent to your teacher for review.</p><p role="status" id="camera-status"></p>':'<button class="primary actions">Begin practice →</button>'}</form></section>`;const form=document.querySelector('#setup'),{subject,difficulty,count}=form.elements;const pool=()=>questions.filter(q=>(subject.value==='All'||q.subject===subject.value)&&(difficulty.value==='All'||q.difficulty===difficulty.value));function update(){let n=pool().length;count.max=hosted?Math.min(n,100):n;document.querySelector('#available').textContent=n+' available · 30 seconds per question'}form.onchange=update;update();let checking=false;form.onsubmit=async e=>{e.preventDefault();if(cameraStarting||checking)return;const monitored=hosted;if(monitored){checking=true;const status=form.querySelector('#camera-status');status.textContent='Checking exam eligibility…';try{const {state}=await examAction('exam-status',{});if(!form.isConnected)return;if(state!=='available'){examAccessMessage(state);return;}}catch(error){status.textContent=error.message;return;}finally{checking=false;}}const items=pool();for(let i=items.length-1;i>0;i--){let j=Math.floor(Math.random()*(i+1));[items[i],items[j]]=[items[j],items[i]]}let chosen=items.slice(0,Number(count.value));if(!chosen.length)return;const attemptId=hosted?crypto.randomUUID():null;if(monitored&&!teacher){checking=true;try{if(!await verifyLiveExamId(form,attemptId)||!form.isConnected)return;}finally{checking=false;}}if(monitored&&!await startExamCamera(form))return;if(monitored&&!teacher){checking=true;try{const assigned=await examAction('exam-start',{attemptId,subject:subject.value,difficulty:difficulty.value,count:Number(count.value)});if(!Array.isArray(assigned.questions)||!assigned.questions.length)throw Error('No exam questions were assigned. Try again.');chosen=assigned.questions;if(!form.isConnected){stopExamCamera();return;}}catch(error){stopExamCamera();form.querySelector('#camera-status').textContent=error.message;return;}finally{checking=false;}}session={attemptId,items:chosen,subject:subject.value,answers:Array(chosen.length).fill(0),index:0,end:Date.now()+30000*chosen.length};showQuestion();timer=setInterval(tick,250);if(examCamera)examCamera.check=setInterval(checkExamCamera,250)}}
 function tick(){if(!session)return;if(session.paused){if(session.deadline && Date.now()>=session.deadline)finish();return;}const seconds=Math.max(0,Math.ceil((session.end-Date.now())/1000));document.querySelector('.clock').textContent=Math.floor(seconds/60)+':'+String(seconds%60).padStart(2,'0');if(!seconds)finish()}
-function showQuestion(){if(examCamera&&!teacher&&session.attemptId&&!examCamera.messages)startStudentExamMessages(examCamera);const {items,index,answers}=session,q=items[index];main.innerHTML=`<section class="card narrow"><div class="row spread"><span class="tag">${esc(q.subject)} · ${esc(q.difficulty)}</span><div class="row"><b class="clock" aria-label="Time left"></b>${hosted && !teacher ? '<button type="button" onclick="exitHostedExam()">Exit and submit</button>' : ''}</div></div><div class="line"><i style="width:${100*(index+1)/items.length}%"></i></div><p class="muted">Question ${index+1} of ${items.length}</p><h2>${esc(q.prompt)}</h2>${keys.map((k,i)=>`<button class="option" aria-pressed="${answers[index]===i+1}" onclick="choose(${i+1})"><b>${k.toUpperCase()}</b>${esc(q[k])}</button>`).join('')}<div class="row spread actions"><small>You can leave a question unanswered.</small><button class="primary" onclick="advance()">${index===items.length-1?'Submit quiz':'Next question →'}</button></div></section>`;tick()}
+function showQuestion(){if(examCamera&&!teacher&&session.attemptId&&!examCamera.messages)startStudentExamMessages(examCamera);const {items,index,answers}=session,q=items[index];main.innerHTML=`<section class="card narrow exam-paper"><div class="row spread"><span class="tag">${esc(q.subject)} · ${esc(q.difficulty)}</span><div class="row"><b class="clock" aria-label="Time left"></b>${hosted && !teacher ? '<button type="button" onclick="exitHostedExam()">Exit and submit</button>' : ''}</div></div><div class="line"><i style="width:${100*(index+1)/items.length}%"></i></div><p class="muted">Question ${index+1} of ${items.length}</p><h2>${esc(q.prompt)}</h2>${keys.map((k,i)=>`<button class="option" aria-pressed="${answers[index]===i+1}" onclick="choose(${i+1})"><b>${k.toUpperCase()}</b>${esc(q[k])}</button>`).join('')}<div class="row spread actions"><small>You can leave a question unanswered.</small><button class="primary" onclick="advance()">${index===items.length-1?'Submit quiz':'Next question →'}</button></div></section>`;tick()}
 function choose(answer){session.answers[session.index]=answer;document.querySelectorAll('.option').forEach((el,i)=>el.setAttribute('aria-pressed',i+1===answer))}
 function advance(){if(session.index+1===session.items.length)finish();else{session.index++;showQuestion()}}
 async function finish(){if(!session||(session.paused&&(!session.deadline||Date.now()<session.deadline)))return;const s=session;session=null;clearInterval(timer);stopExamCamera();if(hosted){showExamSubmission(s);return;}const total=s.items.length,score=s.items.filter((q,i)=>q.correct===s.answers[i]).length;main.innerHTML='<p>Saving result…</p>';let saveMessage = '';if(!hosted||authToken){try{await post('/result',{subject:s.subject,total,score});await load()}catch{saveMessage='<p>Your score could not be saved.</p>'}}else{saveMessage='<p><button onclick="route(\'Sign in\')">Sign in</button> to save future scores.</p>'}main.innerHTML=`<section class="hero"><h1>${score} / ${total}</h1><p>${pct({total,score})}% correct · ${total-score} incorrect or skipped</p><button class="primary" onclick="route('Setup')">Practice again</button></section>${saveMessage}<h2 class="actions">Answer review</h2>${s.items.map((q,i)=>`<article class="card question"><span class="tag">${s.answers[i]===q.correct?'Correct':s.answers[i]?'Incorrect':'Skipped'}</span><h3>${esc(q.prompt)}</h3><p>Your answer: ${s.answers[i]?esc(q[keys[s.answers[i]-1]]):'Skipped'}</p><p>Correct answer: ${esc(q[keys[q.correct-1]])}</p></article>`).join('')}`}
