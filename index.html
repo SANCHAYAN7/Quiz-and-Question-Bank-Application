@@ -821,7 +821,7 @@ function readCardFields(text, student) {
   };
   const words = ' ' + idWords(text) + ' ';
   const name = matchIdCardName(text, [student.full_name || '']) || readLabel('(?:student\\s+)?name');
-  const roll = [student.makaut_roll, student.class_roll].find(value => value && words.includes(' ' + idWords(String(value)) + ' ')) ||
+  const roll = (student.makaut_roll && words.includes(' ' + idWords(String(student.makaut_roll)) + ' ') ? student.makaut_roll : '') ||
     readLabel('(?:MAKAUT\\s+|university\\s+)?roll(?:\\s+(?:no|number))?');
   return {
     name, roll, dob: cardDateOfBirth(text),
@@ -830,7 +830,7 @@ function readCardFields(text, student) {
     cardId: readLabel('(?:college\\s+)?(?:student\\s+id|card\\s+id|id\\s+(?:no|number))'),
     bloodGroup: readLabel('blood\\s+(?:group|gr)').match(/(?:AB|A|B|O)\s*[+−-]/i)?.[0]?.toUpperCase().replace(/\s+/g,'').replace('−','-') || '',
     address: readAddress(),
-    phone: readLabel('(?:phone(?:\\s+no)?|mobile|contact)'),
+    phone: readLabel('(?:phone(?:\\s+no)?|mobile|contact)').match(/(?:\+91[ -]?)?[6-9][\d -]{8,14}\d/)?.[0]?.trim() || '',
     session: readLabel('(?:session|academic\\s+session)'),
     validThrough: readLabel('valid\\s+(?:upto|up\\s+to|through|until)'),
     department: readLabel('(?:stream|department|course|branch|programme|program)'),
@@ -886,19 +886,34 @@ async function recognizeProfileCard(card, student) {
     const full = await worker.recognize(card);
     const scanned = readCardFields(full.data.text, student);
     const detailFields = readCardFields(detail.data.text, student);
-    for (const field of ['dob','address','phone','stream','session','validThrough']) {
-      if (detailFields[field]) scanned[field] = detailFields[field];
+    const dobCrop = enhanceCardText(image,[width*0.10,height*0.632,width*0.65,height*0.049],Math.min(4,2100/(width*0.65)));
+    try {
+      await worker.setParameters({tessedit_pageseg_mode: '7'});
+      const birth = await worker.recognize(dobCrop);
+      const birthDate = cardDateOfBirth(birth.data.text);
+      const dateReads = [birthDate,detailFields.dob,scanned.dob].filter(Boolean);
+      scanned.dob = new Set(dateReads).size === 1 ? dateReads[0] : '';
+    } finally {
+      dobCrop.width = dobCrop.height = 0;
     }
-    if (!scanned.address || scanned.address.length < 25) {
-      const addressCrop = enhanceCardText(image,[width*0.10,height*0.67,width*0.76,height*0.069],Math.min(4,1900/(width*0.76)));
-      try {
-        await worker.setParameters({tessedit_pageseg_mode: '6'});
-        const addressScan = await worker.recognize(addressCrop);
-        const candidate = readCardFields(addressScan.data.text,student).address;
-        if (candidate.length > scanned.address.length) scanned.address = candidate;
-      } finally {
-        addressCrop.width = addressCrop.height = 0;
-      }
+    for (const field of ['phone','stream','session','validThrough']) {
+      const original = scanned[field];
+      const close = detailFields[field];
+      if (close && original && idWords(close) !== idWords(original)) scanned[field] = '';
+      else if (close) scanned[field] = close;
+    }
+
+    const addressCrop = enhanceCardText(image,[width*0.10,height*0.67,width*0.76,height*0.069],Math.min(4,1900/(width*0.76)));
+    try {
+      await worker.setParameters({tessedit_pageseg_mode: '6'});
+      const addressScan = await worker.recognize(addressCrop);
+      const focused = readCardFields(addressScan.data.text,student).address;
+      const candidates = [focused,detailFields.address,scanned.address].filter(Boolean);
+      const best = candidates[0] || '';
+      const consistent = candidates.filter(item => idWords(item).startsWith(idWords(best)) || idWords(best).startsWith(idWords(item)));
+      scanned.address = consistent.sort((a,b)=>b.length-a.length)[0] || best;
+    } finally {
+      addressCrop.width = addressCrop.height = 0;
     }
     return scanned;
   } finally {
@@ -1026,6 +1041,7 @@ function renderStudentProfile(panel, student, profile) {
       profileImages(panel, {...profile, card_image:cardImage, profile_photo:profilePhoto});
       const notes = [];
       if (textResult.status === 'rejected') notes.push('Card text could not be read.');
+      else if (!scanned.dob || !scanned.address) notes.push('Check or enter any blank date of birth and address fields.');
       if (portrait.status === 'rejected') notes.push('Check the portrait crop and adjust it if needed.');
       status.textContent = notes.length ? notes.join(' ') : 'Check the cropped portrait and detected details before submitting.';
     } catch (error) {
