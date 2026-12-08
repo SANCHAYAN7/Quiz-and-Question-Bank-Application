@@ -2999,10 +2999,10 @@ function rotateExamIdFrame(frame, turns) {
   return rotated;
 }
 
-async function readExamIdName(worker, frame, names, isClosed) {
+async function readExamIdName(worker, frame, names, isClosed, sideways) {
   const enhanced = enhanceCardText(frame, [0, 0, frame.width, frame.height], 1);
   try {
-    for (const turns of [0, 3, 1, 2]) {
+    for (const turns of sideways ? [3, 1, 0, 2] : [0, 3, 1, 2]) {
       if (isClosed()) return;
       const image = turns ? rotateExamIdFrame(enhanced, turns) : frame;
       try {
@@ -3052,12 +3052,22 @@ async function verifyLiveExamId(form, attemptId) {
   const context = sample.getContext('2d',{willReadFrequently:true});
   const status = modal.querySelector('[role="status"]');
   return await new Promise(resolve => {
-    let worker;
+    let workerPromise;
+    function getWorker() {
+      workerPromise ??= readIdOcrLibrary()
+        .then(library => closed ? null : library.createWorker('eng', 1))
+        .catch(error => {
+          workerPromise = null;
+          throw error;
+        });
+      return workerPromise;
+    }
     let verified = false;
     let closed = false;
     let scanning = false;
     let timer;
     let nextScan = 0;
+    let sampleStarted = null;
     let lastVideoTime = -1;
     let frames = [null,null];
     let steady = [0,0];
@@ -3085,6 +3095,7 @@ async function verifyLiveExamId(form, attemptId) {
       lastVideoTime = video.currentTime;
       const now = performance.now();
       if (now < nextScan) return;
+      sampleStarted ??= now;
       for (const [index,aspect] of [.65,1/.65].entries()) {
         const [x,y,width,height] = bounds(aspect);
         const px = Math.min(x,width*.075);
@@ -3097,17 +3108,21 @@ async function verifyLiveExamId(form, attemptId) {
         }
         const quality = cameraCardQuality(gray,sample.width,sample.height,frames[index]);
         frames[index] = gray;
-        if (!(quality.framed && quality.lit && quality.sharp && quality.steady)) {
+        if (!(quality.lit && quality.steady && (quality.sharp || quality.framed))) {
           steady[index] = 0;
           continue;
         }
         steady[index] ||= now;
-        if (now-steady[index] >= 700) {
+        if (now-steady[index] >= (quality.framed ? 320 : 520)) {
           positionGuide(aspect);
           guide.classList.add('scanning-line');
-          void scan();
+          void scan(index === 1 && quality.framed);
           return;
         }
+      }
+      if (now-sampleStarted >= 1600) {
+        guide.classList.add('scanning-line');
+        void scan(false);
       }
     }
 
@@ -3116,33 +3131,28 @@ async function verifyLiveExamId(form, attemptId) {
     modal.addEventListener('close', () => {
       closed = true;
       clearInterval(timer);
-      if (worker) void worker.terminate().catch(() => {});
+      if (workerPromise) void workerPromise.then(worker => worker?.terminate()).catch(() => {});
       modal.remove();
       resolve(verified);
     }, {once:true});
     modal.querySelector('[data-cancel]').onclick = () => modal.close();
-    async function scan() {
+    async function scan(sideways) {
       if (scanning || !video.videoWidth) return;
       scanning = true;
       switchButton.disabled = true;
       ready.disabled = true;
       status.textContent = 'Reading the name and checking card orientation…';
       const frame = document.createElement('canvas');
-      frame.width = video.videoWidth;
-      frame.height = video.videoHeight;
-      frame.getContext('2d').drawImage(video, 0, 0);
+      const scale = Math.min(1,1440/Math.max(video.videoWidth,video.videoHeight));
+      frame.width = Math.round(video.videoWidth*scale);
+      frame.height = Math.round(video.videoHeight*scale);
+      const ctx = frame.getContext('2d');
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(video,0,0,frame.width,frame.height);
       try {
-        if (!worker) {
-          const library = await readIdOcrLibrary();
-          if (closed) return;
-          const nextWorker = await library.createWorker('eng', 1);
-          if (closed) {
-            await nextWorker.terminate();
-            return;
-          }
-          worker = nextWorker;
-        }
-        const match = await readExamIdName(worker, frame, names, () => closed);
+        const worker = await getWorker();
+        if (closed || !worker) return;
+        const match = await readExamIdName(worker, frame, names, () => closed, sideways);
         if (closed) return;
         if (!match) {
           status.textContent = 'Could not match your name. Reposition the card to reduce glare. The scanner will retry automatically.';
@@ -3160,7 +3170,8 @@ async function verifyLiveExamId(form, attemptId) {
         scanning = false;
         frames = [null,null];
         steady = [0,0];
-        nextScan = performance.now()+1400;
+        nextScan = performance.now()+650;
+        sampleStarted = null;
         guide.classList.remove('scanning-line');
         if (!closed) {
           ready.disabled = false;
@@ -3172,13 +3183,15 @@ async function verifyLiveExamId(form, attemptId) {
     const switchButton=attachIdCamera(modal,video,ready,status,1920,()=>{
       positionGuide();
       status.textContent = 'Hold your ID steady in the frame for automatic capture.';
-      timer = setInterval(inspectFrame,170);
+      void getWorker().catch(() => {});
+      timer = setInterval(inspectFrame,140);
     },()=>{
       clearInterval(timer);
       frames = [null,null];
       steady = [0,0];
       lastVideoTime = -1;
       nextScan = 0;
+      sampleStarted = null;
     });
   });
 }
