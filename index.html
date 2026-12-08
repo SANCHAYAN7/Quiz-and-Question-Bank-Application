@@ -723,7 +723,7 @@ function attachIdCamera(modal, video, capture, status, width, onReady, onStop=()
   };
   async function requestCamera(facing, exact) {
     const camera = await navigator.mediaDevices.getUserMedia({
-      video:{facingMode:exact ? {exact:facing} : {ideal:facing}, width:{ideal:width}, height:{ideal:1080}, frameRate:{ideal:24}}, audio:false,
+      video:{facingMode:exact ? {exact:facing} : {ideal:facing}, width:{ideal:facing==='environment'?2560:width}, height:{ideal:facing==='environment'?1440:1080}, frameRate:{ideal:24}}, audio:false,
     });
     if (closed) {
       camera.getTracks().forEach(track => track.stop());
@@ -808,7 +808,94 @@ function attachIdCamera(modal, video, capture, status, width, onReady, onStop=()
   return toggle;
 }
 
+
+function openScannerAudio() {
+  try {
+    const Audio = globalThis.AudioContext || globalThis.webkitAudioContext;
+    if (!Audio) return null;
+    const audio = new Audio();
+    void audio.resume().catch(()=>{});
+    return audio;
+  } catch {
+    return null;
+  }
+}
+
+function scannerSound(audio, captured) {
+  if (!audio || audio.state !== 'running') return;
+  const now=audio.currentTime;
+  const oscillator=audio.createOscillator();
+  const gain=audio.createGain();
+  const duration=captured?0.13:0.055;
+  oscillator.type=captured?'triangle':'sine';
+  oscillator.frequency.setValueAtTime(captured?1320:1050,now);
+  oscillator.frequency.exponentialRampToValueAtTime(captured?2200:1500,now+duration*0.65);
+  gain.gain.setValueAtTime(0.001,now);
+  gain.gain.exponentialRampToValueAtTime(captured?0.15:0.065,now+0.008);
+  gain.gain.exponentialRampToValueAtTime(0.001,now+duration);
+  oscillator.connect(gain).connect(audio.destination);
+  oscillator.start(now);
+  oscillator.stop(now+duration);
+  oscillator.onended=()=>{oscillator.disconnect();gain.disconnect();};
+}
+
+function cardCanvas(source,x,y,width,height) {
+  const canvas=document.createElement('canvas');
+  const scale=Math.min(1,2100/height);
+  canvas.width=Math.round(width*scale);
+  canvas.height=Math.round(height*scale);
+  const context=canvas.getContext('2d');
+  context.imageSmoothingQuality='high';
+  context.drawImage(source,x,y,width,height,0,0,canvas.width,canvas.height);
+  return canvas;
+}
+
+function cardTextSample(canvas) {
+  const preview=document.createElement('canvas');
+  preview.width=180;
+  preview.height=80;
+  const ctx=preview.getContext('2d',{willReadFrequently:true});
+  ctx.drawImage(canvas,canvas.width*0.08,canvas.height*0.59,canvas.width*0.84,canvas.height*0.26,0,0,180,80);
+  const rgba=ctx.getImageData(0,0,180,80).data;
+  const gray=new Uint8Array(180*80);
+  let sharpness=0;
+  for(let i=0;i<gray.length;i++){const p=i*4;gray[i]=Math.round(rgba[p]*0.299+rgba[p+1]*0.587+rgba[p+2]*0.114);}
+  for(let y=1;y<79;y++)for(let x=1;x<179;x++){
+    const p=y*180+x;
+    sharpness+=Math.abs(4*gray[p]-gray[p-1]-gray[p+1]-gray[p-180]-gray[p+180]);
+  }
+  return {gray,sharpness:sharpness/(178*78)};
+}
+
+async function sharperRearPhoto(video, preview, bounds) {
+  const track=video.srcObject?.getVideoTracks()[0];
+  if(!track || track.getSettings?.().facingMode!=='environment' || typeof globalThis.ImageCapture!=='function') return preview;
+  const videoWidth=video.videoWidth,videoHeight=video.videoHeight;
+  let bitmap, timeout;
+  try {
+    const photograph=new globalThis.ImageCapture(track);
+    const blob=await Promise.race([photograph.takePhoto(),new Promise(resolve=>{timeout=setTimeout(()=>resolve(null),1400);})]);
+    if(!blob)return preview;
+    bitmap=await createImageBitmap(blob);
+    if(Math.abs((bitmap.width/bitmap.height)/(videoWidth/videoHeight)-1)>0.04)return preview;
+    const [x,y,width,height]=bounds;
+    const candidate=cardCanvas(bitmap,x*bitmap.width/videoWidth,y*bitmap.height/videoHeight,width*bitmap.width/videoWidth,height*bitmap.height/videoHeight);
+    if(candidate.height<preview.height)return preview;
+    const first=cardTextSample(preview),fresh=cardTextSample(candidate);
+    let drift=0;
+    for(let i=0;i<first.gray.length;i++)drift+=Math.abs(first.gray[i]-fresh.gray[i]);
+    return drift/first.gray.length<24 && fresh.sharpness>first.sharpness*1.04 ? candidate : preview;
+  } catch {
+    return preview;
+  } finally {
+    clearTimeout(timeout);
+    bitmap?.close();
+  }
+}
+
+
 function captureProfileCard() {
+  const audio = openScannerAudio();
   const modal = document.createElement('dialog');
   modal.className = 'id-scan-dialog';
   modal.setAttribute('aria-labelledby','profile-card-camera-title');
@@ -839,7 +926,7 @@ function captureProfileCard() {
   video.addEventListener('resize', positionGuide);
   const status = modal.querySelector('[role="status"]');
   return new Promise(resolve => {
-    let image, closed = false, timer, previousFrame, steadySince = 0;
+    let image, closed = false, timer, previousFrame, steadySince = 0, focusBeep = false, takingPhoto = false;
     const sample = document.createElement('canvas');
     sample.width = 108;
     sample.height = 152;
@@ -848,30 +935,44 @@ function captureProfileCard() {
       closed = true;
       clearInterval(timer);
       modal.remove();
+      if (audio) setTimeout(()=>void audio.close().catch(()=>{}),200);
       resolve(image || null);
     }, {once:true});
     modal.querySelector('[data-cancel]').onclick = () => modal.close();
-    capture.onclick = () => {
-      if (!video.videoWidth) return;
-      const frame = document.createElement('canvas');
-      const [x,y,width,height] = cardBounds(video.videoWidth,video.videoHeight);
-      const scale = Math.min(1,1800 / height);
-      frame.width = Math.round(width * scale);
-      frame.height = Math.round(height * scale);
-      frame.getContext('2d').drawImage(video,x,y,width,height,0,0,frame.width,frame.height);
-      for (const quality of [0.9, 0.75, 0.6]) {
-        image = frame.toDataURL('image/jpeg', quality);
-        if (image.length <= 850000) break;
+    capture.onclick = async () => {
+      if (!video.videoWidth || takingPhoto || capture.disabled) return;
+      takingPhoto=true;
+      capture.disabled=true;
+      const switchButton=modal.querySelector('[data-switch-camera]');
+      switchButton.disabled=true;
+      status.textContent='Taking the ID photo…';
+      try {
+        const bounds=cardBounds(video.videoWidth,video.videoHeight);
+        const preview=cardCanvas(video,...bounds);
+        const frame=await sharperRearPhoto(video,preview,bounds);
+        if (closed) return;
+        for (const quality of [0.94,0.86,0.75,0.64,0.52]) {
+          image=frame.toDataURL('image/jpeg',quality);
+          if (image.length<=850000) break;
+        }
+        if (!image || image.length>850000) {
+          image=null;
+          status.textContent='The capture is too large. Hold the card steady and try again.';
+          return;
+        }
+        scannerSound(audio,true);
+        modal.close();
+      } catch {
+        if (!closed) status.textContent='Could not take the photo. Hold the card steady and try again.';
+      } finally {
+        takingPhoto=false;
+        steadySince=0;
+        focusBeep=false;
+        if(!closed){capture.disabled=false;switchButton.disabled=false;}
       }
-      if (image.length > 850000) {
-        image = null;
-        status.textContent = 'The capture is too large. Move the card closer and try again.';
-        return;
-      }
-      modal.close();
     };
     function inspectFrame() {
-      if (closed || document.hidden || video.readyState < 2 || !video.videoWidth) {
+      if (closed || takingPhoto || document.hidden || video.readyState < 2 || !video.videoWidth) {
         steadySince = 0;
         previousFrame = null;
         return;
@@ -892,9 +993,14 @@ function captureProfileCard() {
       if (quality.framed && quality.lit && quality.sharp && quality.steady) {
         if (!steadySince) steadySince=now;
         setStatus('Hold still. Capturing automatically…');
-        if (now-steadySince >= 850) capture.click();
+        if (!focusBeep && now-steadySince >= 340) {
+          focusBeep=true;
+          scannerSound(audio,false);
+        }
+        if (now-steadySince >= 1050) capture.click();
       } else {
         steadySince=0;
+        focusBeep=false;
         setStatus(!quality.lit ? 'Use even lighting and avoid glare.' : !quality.framed ?
           'Align all four card edges with the green frame.' : !quality.sharp ?
           'Move the card slightly farther away and hold still until the text is sharp.' : 'Hold the card still.');
@@ -912,6 +1018,7 @@ function captureProfileCard() {
       clearInterval(timer);
       previousFrame = null;
       steadySince = 0;
+      focusBeep = false;
     });
   });
 }
