@@ -3405,9 +3405,22 @@ function readScheduledCsv(csv) {
   if (quoted) throw Error('A quoted CSV field was left open.');
   line();
   const fields = ['subject','difficulty','prompt','a','b','c','d','correct'];
-  const header = rows.shift()?.map(field => field.toLowerCase());
-  if (!header || header.length !== fields.length || fields.some(field => !header.includes(field))) {
-    throw Error('CSV columns must be subject,difficulty,prompt,a,b,c,d,correct.');
+  const aliases = {
+    question:'prompt', questiontext:'prompt', topic:'subject', level:'difficulty',
+    optiona:'a', optionb:'b', optionc:'c', optiond:'d',
+    option1:'a', option2:'b', option3:'c', option4:'d',
+    correctanswer:'correct', correctoption:'correct', answer:'correct',
+  };
+  const first = rows[0]?.map(field => {
+    const key = field.toLowerCase().replace(/[\s_-]/g,'');
+    return Object.hasOwn(aliases,key) ? aliases[key] : key;
+  }) || [];
+  const hasHeader = first.length === fields.length && fields.every(field => first.includes(field));
+  const header = hasHeader ? first : fields;
+  if (hasHeader) rows.shift();
+  if (!hasHeader && first.filter(field => fields.includes(field)).length >= 3) {
+    const missing = fields.filter(field => !first.includes(field));
+    throw Error('Check the CSV header.' + (missing.length ? ' Missing columns: ' + missing.join(', ') + '.' : ' Remove duplicate or extra columns.'));
   }
   if (rows.length < 1 || rows.length > 100) throw Error('Upload between 1 and 100 questions.');
   return rows.map((values,index) => {
@@ -3417,7 +3430,7 @@ function readScheduledCsv(csv) {
       /^[1-4]$/.test(correct || '') ? Number(correct) : 0;
     item.difficulty = ['Easy','Medium','Hard'].find(level => level.toLowerCase() === item.difficulty?.toLowerCase());
     if (values.length !== fields.length || fields.some(field => !item[field] || String(item[field]).length>4000)) {
-      throw Error('Check the question and answer on CSV row ' + (index+2) + '.');
+      throw Error('Check the question and answer on CSV row ' + (index+(hasHeader ? 2 : 1)) + '.');
     }
     return item;
   });
@@ -3436,7 +3449,7 @@ function scheduledExamsView() {
       </div>
       <p>Set a 4-digit code, such as 0427. Share it with students separately. Set the opening and closing times in IST.</p>
       <label>Question CSV <input name="csv" type="file" accept=".csv,text/csv" required></label>
-      <p class="muted">Up to 100 questions. Columns: subject,difficulty,prompt,a,b,c,d,correct.</p>
+      <p class="muted">Up to 100 questions. Header optional. Column order for files without a header: subject,difficulty,prompt,a,b,c,d,correct.</p>
       <button class="primary actions">Schedule exam</button> <p role="status"></p>
     </form>` : ''}
     <div class="row spread actions"><h2>Exam schedule</h2><button type="button" data-refresh-schedule>Refresh</button></div>
