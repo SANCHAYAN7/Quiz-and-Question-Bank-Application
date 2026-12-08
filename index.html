@@ -598,12 +598,52 @@ async function cropSampleCardPortrait(source) {
   return frame.toDataURL('image/jpeg',0.78);
 }
 
+
+function cameraCardQuality(gray, width, height, previous) {
+  let sum = 0, focus = 0, motion = 0, count = 0;
+  for (let y=8; y<height-8; y++) {
+    for (let x=8; x<width-8; x++) {
+      const p = y*width+x;
+      const value = gray[p];
+      sum += value;
+      focus += Math.abs(4*value-gray[p-1]-gray[p+1]-gray[p-width]-gray[p+width]);
+      if (previous) motion += Math.abs(value-previous[p]);
+      count++;
+    }
+  }
+  const edges = [];
+  for (const side of ['left','right','top','bottom']) {
+    const vertical = side === 'left' || side === 'right';
+    const length = vertical ? height : width;
+    const border = side === 'left' || side === 'top' ? 7 : (vertical ? width : height)-8;
+    let strong = 0, samples = 0;
+    for (let along=10; along<length-10; along+=2) {
+      let maximum = 0;
+      for (let offset=-3;offset<=3;offset++) {
+        const k=border+offset;
+        const p=vertical ? along*width+k : k*width+along;
+        const stride=vertical ? 1 : width;
+        maximum=Math.max(maximum,Math.abs(gray[p+stride*2]-gray[p-stride*2]));
+      }
+      if (maximum >= 14) strong++;
+      samples++;
+    }
+    edges.push(strong/samples >= 0.24);
+  }
+  return {
+    framed:edges.filter(Boolean).length >= 3,
+    lit:sum/count >= 45 && sum/count <= 226,
+    sharp:focus/count >= 8,
+    steady:Boolean(previous) && motion/count <= 4,
+  };
+}
+
 function captureProfileCard() {
   const modal = document.createElement('dialog');
   modal.className = 'id-scan-dialog';
   modal.setAttribute('aria-labelledby','profile-card-camera-title');
   modal.innerHTML = `<h2 id="profile-card-camera-title">Live ID card camera</h2>
-    <p>Fit all four edges of your college ID inside the frame. Keep the printed portrait and text clear.</p>
+    <p>Fit all four edges inside the frame and hold still. A clear, steady card is captured automatically.</p>
     <div class="college-card-frame"><video autoplay muted playsinline aria-label="Live college ID camera"></video><span aria-hidden="true"></span></div>
     <div class="row actions"><button type="button" class="primary" disabled>Capture ID card</button>
     <button type="button" data-cancel>Cancel</button></div><p role="status">Starting camera…</p>`;
@@ -629,9 +669,14 @@ function captureProfileCard() {
   video.addEventListener('resize', positionGuide);
   const status = modal.querySelector('[role="status"]');
   return new Promise(resolve => {
-    let stream, image, closed = false;
+    let stream, image, closed = false, timer, previousFrame, steadySince = 0;
+    const sample = document.createElement('canvas');
+    sample.width = 108;
+    sample.height = 152;
+    const context = sample.getContext('2d',{willReadFrequently:true});
     modal.addEventListener('close', () => {
       closed = true;
+      clearInterval(timer);
       stream?.getTracks().forEach(track => track.stop());
       modal.remove();
       resolve(image || null);
@@ -656,6 +701,39 @@ function captureProfileCard() {
       }
       modal.close();
     };
+    function inspectFrame() {
+      if (closed || document.hidden || video.readyState < 2 || !video.videoWidth) {
+        steadySince = 0;
+        previousFrame = null;
+        return;
+      }
+      const [x,y,width,height] = cardBounds(video.videoWidth,video.videoHeight);
+      const padX=Math.min(x, width*0.075);
+      const padY=Math.min(y, height*0.055);
+      context.drawImage(video,x-padX,y-padY,width+2*padX,height+2*padY,0,0,sample.width,sample.height);
+      const colors=context.getImageData(0,0,sample.width,sample.height).data;
+      const gray=new Uint8Array(sample.width*sample.height);
+      for (let i=0;i<gray.length;i++) {
+        const p=i*4;
+        gray[i]=Math.round(colors[p]*0.299+colors[p+1]*0.587+colors[p+2]*0.114);
+      }
+      const quality=cameraCardQuality(gray,sample.width,sample.height,previousFrame);
+      previousFrame=gray;
+      const now=performance.now();
+      if (quality.framed && quality.lit && quality.sharp && quality.steady) {
+        if (!steadySince) steadySince=now;
+        setStatus('Hold still. Capturing automatically…');
+        if (now-steadySince >= 850) capture.click();
+      } else {
+        steadySince=0;
+        setStatus(!quality.lit ? 'Use even lighting and avoid glare.' : !quality.framed ?
+          'Align all four card edges with the green frame.' : !quality.sharp ?
+          'Move the card slowly until the text comes into focus.' : 'Hold the card still.');
+      }
+    }
+    function setStatus(message) {
+      if (status.textContent !== message) status.textContent=message;
+    }
     modal.showModal();
     (async () => {
       try {
@@ -672,6 +750,7 @@ function captureProfileCard() {
           positionGuide();
           status.textContent = 'Position the card so the portrait and text are both visible.';
           capture.disabled = false;
+          if (context) timer = setInterval(inspectFrame,170);
         }
       } catch {
         if (!closed) status.textContent = 'Camera unavailable. Allow camera access and open the live scan again.';
