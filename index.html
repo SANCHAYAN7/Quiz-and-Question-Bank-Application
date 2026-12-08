@@ -930,7 +930,7 @@ function captureProfileCard() {
   return new Promise(resolve => {
     let closed=false, timer, previousFrame, steadySince=0, focusBeep=false, takingPhoto=false;
     let sweepStarted=0, result=null, nextFrame=0;
-    let bestCard, bestId, bestDetails;
+    let bestCard, bestId, bestDetails, bestBlood;
     const sample = document.createElement('canvas');
     sample.width = 108;
     sample.height = 152;
@@ -969,9 +969,10 @@ function captureProfileCard() {
         [bestCard,[0.05,0.12,0.90,0.77]],
         [bestId,[0.08,0.40,0.30,0.060]],
         [bestDetails,[0.08,0.60,0.83,0.29]],
+        [bestBlood,[0.74,0.409,0.125,0.05]],
       ];
       const scores=areas.map(([current,area])=>({current,score:scoreArea(frame,...area)}));
-      [bestCard,bestId,bestDetails]=scores.map(({current,score})=>!current||score>current.score?{frame,score}:current);
+      [bestCard,bestId,bestDetails,bestBlood]=scores.map(({current,score})=>!current||score>current.score?{frame,score}:current);
     }
 
     async function finishCapture() {
@@ -997,6 +998,7 @@ function captureProfileCard() {
         result={
           card,
           idCard:encode(idSource),
+          bloodCard:encode(bestBlood?.frame||frame),
           identity:encode(crop(idSource,0.07,0.34,0.86,0.27)),
           details:encode(crop(detailsSource,0.06,0.59,0.87,0.30)),
         };
@@ -1081,7 +1083,7 @@ function captureProfileCard() {
       steadySince = 0;
       focusBeep = false;
       sweepStarted = 0;
-      bestCard=bestId=bestDetails=undefined;
+      bestCard=bestId=bestDetails=bestBlood=undefined;
       guide.classList.remove('scanning-line');
     });
   });
@@ -1173,7 +1175,7 @@ function readCardFields(text, student) {
   };
 }
 
-function enhanceCardText(image, bounds, zoom) {
+function enhanceCardText(image, bounds, zoom, channel) {
   const [x,y,width,height] = bounds;
   const frame = document.createElement('canvas');
   frame.width = Math.max(1,Math.round(width*zoom));
@@ -1185,7 +1187,7 @@ function enhanceCardText(image, bounds, zoom) {
   const histogram = new Uint32Array(256);
   const buffer = pixels.data;
   for (let i=0;i<buffer.length;i+=4) {
-    const gray = Math.round(buffer[i]*0.299+buffer[i+1]*0.587+buffer[i+2]*0.114);
+    const gray = channel === undefined ? Math.round(buffer[i]*0.299+buffer[i+1]*0.587+buffer[i+2]*0.114) : buffer[i+channel];
     buffer[i] = buffer[i+1] = buffer[i+2] = gray;
     histogram[gray]++;
   }
@@ -1205,22 +1207,22 @@ function enhanceCardText(image, bounds, zoom) {
 }
 
 
-async function readPrintedStudentId(worker, image) {
-  const width=image.naturalWidth, height=image.naturalHeight;
-  const samples = [
-    [0.105,0.407,0.263,0.044,'7'],
-    [0.120,0.414,0.251,0.036,'8'],
-    [0.095,0.404,0.278,0.049,'7'],
-  ];
+function normalizePrintedBloodGroup(value) {
+  const group = value.toUpperCase().replace(/[\s]/g,'').replace(/[−–—]/g,'-').replace(/^0/,'O');
+  return /^(?:AB|A|B|O)[+-]$/.test(group) ? group : '';
+}
+
+async function readSmallCardField(worker,image,samples,alphabet,normalize) {
+  const width=image.naturalWidth,height=image.naturalHeight;
   const votes=new Map();
   try {
-    for (const [x,y,w,h,mode] of samples) {
-      const crop=enhanceCardText(image,[width*x,height*y,width*w,height*h],Math.min(5,1400/(width*w)));
+    for (const [x,y,w,h,mode,channel] of samples) {
+      const crop=enhanceCardText(image,[width*x,height*y,width*w,height*h],Math.min(8,1500/(width*w)),channel);
       try {
-        await worker.setParameters({tessedit_pageseg_mode:mode,tessedit_char_whitelist:'0123456789'});
+        await worker.setParameters({tessedit_pageseg_mode:mode,tessedit_char_whitelist:alphabet});
         const {data}=await worker.recognize(crop);
-        const value=data.text.replace(/\s+/g,'');
-        if (/^\d{7,15}$/.test(value)) votes.set(value,(votes.get(value)||0)+1);
+        const value=normalize(data.text);
+        if (value) votes.set(value,(votes.get(value)||0)+1);
       } finally {
         crop.width=crop.height=0;
       }
@@ -1228,9 +1230,30 @@ async function readPrintedStudentId(worker, image) {
   } finally {
     await worker.setParameters({tessedit_char_whitelist:''});
   }
-  const ranked=[...votes].sort((a,b)=>b[1]-a[1]);
-  const [best,next]=ranked;
+  const [best,next]=[...votes].sort((a,b)=>b[1]-a[1]);
   return best?.[1]>=2 && (!next || best[1]>next[1]) ? best[0] : '';
+}
+
+function readPrintedStudentId(worker,image) {
+  const samples=[
+    [0.105,0.409,0.266,0.044,'7'],
+    [0.116,0.414,0.257,0.038,'8',2],
+    [0.094,0.405,0.285,0.050,'13',0],
+    [0.133,0.415,0.233,0.034,'8'],
+  ];
+  return readSmallCardField(worker,image,samples,'0123456789',value=>{
+    const digits=value.replace(/\s+/g,'');
+    return /^\d{7,15}$/.test(digits)?digits:'';
+  });
+}
+
+function readPrintedBloodGroup(worker,image) {
+  const samples=[
+    [0.742,0.409,0.123,0.045,'7',0],
+    [0.765,0.415,0.080,0.035,'7',1],
+    [0.763,0.414,0.081,0.037,'10',2],
+  ];
+  return readSmallCardField(worker,image,samples,'ABO0+-',normalizePrintedBloodGroup);
 }
 
 async function recognizeProfileCard(card, student, closeups = {}) {
@@ -1305,6 +1328,14 @@ async function recognizeProfileCard(card, student, closeups = {}) {
         enhanced.width=enhanced.height=0;
       }
       return reads;
+    }
+    if (!scanned.bloodGroup) {
+      const groupImage=closeups.bloodCard ? new Image() : image;
+      if(closeups.bloodCard)groupImage.src=closeups.bloodCard;
+      scanned.bloodGroup=await (async()=>{
+        if(closeups.bloodCard)await groupImage.decode();
+        return readPrintedBloodGroup(worker,groupImage);
+      })().catch(()=>'');
     }
     const identityReads=await readCloseup(closeups.identity).catch(()=>[]);
     const lowerReads=await readCloseup(closeups.details).catch(()=>[]);
@@ -1462,6 +1493,7 @@ function renderStudentProfile(panel, student, profile) {
       if (textResult.status === 'rejected') notes.push('Card text could not be read.');
       else if (!scanned.dob || !scanned.address) notes.push('Check or enter any blank date of birth and address fields.');
       if (!scanned.cardId) notes.push('Student ID could not be read confidently. Rescan without glare or enter the printed ID.');
+      if (!scanned.bloodGroup) notes.push('Check the blood group printed on the card and enter it if blank.');
       if (portrait.status === 'rejected') notes.push('Check the portrait crop and adjust it if needed.');
       status.textContent = notes.length ? notes.join(' ') : 'Check the cropped portrait and detected details before submitting.';
     } catch (error) {
