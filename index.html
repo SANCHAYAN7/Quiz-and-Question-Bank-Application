@@ -3038,31 +3038,94 @@ async function verifyLiveExamId(form, attemptId) {
   modal.className = 'id-scan-dialog';
   modal.setAttribute('aria-labelledby','exam-id-scan-title');
   modal.innerHTML = `<h2 id="exam-id-scan-title">Show your college ID card</h2>
-    <p>Hold the card close to the camera so your full name is clear. The image is read on this device.</p>
-    <video playsinline autoplay muted aria-label="Live ID card camera"></video>
-    <div class="row actions"><button type="button" class="primary" disabled>Scan and confirm name</button>
+    <p>Centre your college ID in the camera and hold it steady. The scan starts automatically.</p>
+    <div class="college-card-frame"><video playsinline autoplay muted aria-label="Live ID card camera"></video><span aria-hidden="true"></span></div>
+    <div class="row actions"><button type="button" data-scan-ready hidden disabled></button>
     <button type="button" data-switch-camera>Use back camera</button><button type="button" data-cancel>Cancel</button></div><p role="status">Starting camera…</p>`;
   document.body.append(modal);
   const video = modal.querySelector('video');
-  const start = modal.querySelector('button.primary');
+  const ready = modal.querySelector('[data-scan-ready]');
+  const guide = modal.querySelector('.college-card-frame span');
+  const sample = document.createElement('canvas');
+  sample.width = 108;
+  sample.height = 152;
+  const context = sample.getContext('2d',{willReadFrequently:true});
   const status = modal.querySelector('[role="status"]');
   return await new Promise(resolve => {
     let worker;
     let verified = false;
     let closed = false;
     let scanning = false;
+    let timer;
+    let nextScan = 0;
+    let lastVideoTime = -1;
+    let frames = [null,null];
+    let steady = [0,0];
+
+    function bounds(aspect) {
+      const height = Math.min(video.videoHeight * .90, video.videoWidth * .90 / aspect);
+      const width = height * aspect;
+      return [(video.videoWidth-width)/2,(video.videoHeight-height)/2,width,height];
+    }
+
+    function positionGuide(aspect = .65) {
+      if (!video.videoWidth || !video.clientWidth) return;
+      const fit = Math.min(video.clientWidth/video.videoWidth,video.clientHeight/video.videoHeight);
+      const [x,y,width,height] = bounds(aspect);
+      Object.assign(guide.style,{
+        left:((video.clientWidth-video.videoWidth*fit)/2+x*fit)+'px',
+        top:((video.clientHeight-video.videoHeight*fit)/2+y*fit)+'px',
+        width:width*fit+'px',height:height*fit+'px',
+      });
+    }
+
+    function inspectFrame() {
+      if (closed || scanning || ready.disabled || document.hidden || !video.videoWidth ||
+          video.readyState < 2 || lastVideoTime === video.currentTime) return;
+      lastVideoTime = video.currentTime;
+      const now = performance.now();
+      if (now < nextScan) return;
+      for (const [index,aspect] of [.65,1/.65].entries()) {
+        const [x,y,width,height] = bounds(aspect);
+        const px = Math.min(x,width*.075);
+        const py = Math.min(y,height*.055);
+        context.drawImage(video,x-px,y-py,width+2*px,height+2*py,0,0,sample.width,sample.height);
+        const rgba = context.getImageData(0,0,sample.width,sample.height).data;
+        const gray = new Uint8Array(sample.width*sample.height);
+        for (let p=0; p<gray.length; p++) {
+          gray[p] = Math.round(rgba[p*4]*.299+rgba[p*4+1]*.587+rgba[p*4+2]*.114);
+        }
+        const quality = cameraCardQuality(gray,sample.width,sample.height,frames[index]);
+        frames[index] = gray;
+        if (!(quality.framed && quality.lit && quality.sharp && quality.steady)) {
+          steady[index] = 0;
+          continue;
+        }
+        steady[index] ||= now;
+        if (now-steady[index] >= 700) {
+          positionGuide(aspect);
+          guide.classList.add('scanning-line');
+          void scan();
+          return;
+        }
+      }
+    }
+
+    const resizeGuide = () => positionGuide();
+    video.addEventListener('resize',resizeGuide);
     modal.addEventListener('close', () => {
       closed = true;
+      clearInterval(timer);
       if (worker) void worker.terminate().catch(() => {});
       modal.remove();
       resolve(verified);
     }, {once:true});
     modal.querySelector('[data-cancel]').onclick = () => modal.close();
-    start.onclick = async () => {
+    async function scan() {
       if (scanning || !video.videoWidth) return;
       scanning = true;
       switchButton.disabled = true;
-      start.disabled = true;
+      ready.disabled = true;
       status.textContent = 'Reading the name and checking card orientation…';
       const frame = document.createElement('canvas');
       frame.width = video.videoWidth;
@@ -3082,7 +3145,7 @@ async function verifyLiveExamId(form, attemptId) {
         const match = await readExamIdName(worker, frame, names, () => closed);
         if (closed) return;
         if (!match) {
-          status.textContent = 'Could not match your name. Keep your full name in view, reduce glare, and scan again.';
+          status.textContent = 'Could not match your name. Reposition the card to reduce glare. The scanner will retry automatically.';
           return;
         }
         await examAction('exam-id-check', {attemptId, name: match});
@@ -3095,15 +3158,27 @@ async function verifyLiveExamId(form, attemptId) {
       } finally {
         frame.width = frame.height = 0;
         scanning = false;
+        frames = [null,null];
+        steady = [0,0];
+        nextScan = performance.now()+1400;
+        guide.classList.remove('scanning-line');
         if (!closed) {
-          start.disabled = false;
+          ready.disabled = false;
           switchButton.disabled = false;
         }
       }
-    };
+    }
     modal.showModal();
-    const switchButton=attachIdCamera(modal,video,start,status,1920,()=>{
-      status.textContent = 'Position your college ID in the camera and scan when ready.';
+    const switchButton=attachIdCamera(modal,video,ready,status,1920,()=>{
+      positionGuide();
+      status.textContent = 'Hold your ID steady in the frame for automatic capture.';
+      timer = setInterval(inspectFrame,170);
+    },()=>{
+      clearInterval(timer);
+      frames = [null,null];
+      steady = [0,0];
+      lastVideoTime = -1;
+      nextScan = 0;
     });
   });
 }
