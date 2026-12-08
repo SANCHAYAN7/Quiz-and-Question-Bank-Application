@@ -318,7 +318,7 @@ function signInView() {
       await load();
       if (!authToken) throw Error('This account is not registered for Quiznexa exams.');
       if (!teacher) void examAction('profile-login',{}).catch(()=>{});
-      route(teacher ? 'Teacher profile' : 'My profile');
+      route(teacher ? 'Teacher profile' : 'System check');
     } catch (error) {
       status.textContent = error.message;
     } finally {
@@ -391,6 +391,7 @@ async function signOut() {
     authToken = null;
     teacher = false;
     setStudentWatermark();
+    readinessToken = null;
     syncHeaderAccount();
     sessionStorage.removeItem('quiznexa-session');
     results = [];
@@ -3222,7 +3223,7 @@ function syncHeaderAccount() {
   }).catch(() => {});
 }
 
-function render(){syncHeaderAccount();if(hosted&&teacher&&teacherFactor&&tokenAal(authToken)!=='aal2')return teacherMfaChallengeView();syncProfilePresence();nav.innerHTML=(hosted?['Overview',...(teacher?['Question bank','Results','Student Management','Notifications','Scheduled exams']:authToken?['Scheduled exams']:[]),authToken?'Sign out':'Sign in']:['Overview','Question bank','Results']).map(x=>`<button aria-current="${x===page||(x==='Teacher Profile'&&(page==='Teacher profile'||page==='Security'))||(x==='Student Management'&&['Student accounts','Exam performance','Student requests'].includes(page))}" onclick="this.textContent==='Sign out'?signOut():route(this.textContent)">${x}</button>`).join('');({'Overview':home,'Question bank':bank,'Results':historyView,'Notifications':teacherNotificationsView,'Scheduled exams':scheduledExamsView,'Sign in':signInView,'Password reset':studentPasswordResetView,'Import CSV':csvImportView,'Student accounts':studentAccountsView,'Exam performance':()=>studentAccountsView('performance'),'Student requests':()=>studentAccountsView('requests'),'Teacher Profile':teacherSecurityView,'Teacher profile':teacherSecurityView,'Student Management':studentManagementView,'Security':teacherSecurityView,'My profile':studentProfileView,'Setup':setup}[page]||home)()}
+function render(){syncHeaderAccount();if(hosted&&teacher&&teacherFactor&&tokenAal(authToken)!=='aal2')return teacherMfaChallengeView();syncProfilePresence();nav.innerHTML=(hosted?['Overview',...(teacher?['Question bank','Results','Student Management','Notifications','Scheduled exams']:authToken?['Scheduled exams','System check']:[]),authToken?'Sign out':'Sign in']:['Overview','Question bank','Results']).map(x=>`<button aria-current="${x===page||(x==='Teacher Profile'&&(page==='Teacher profile'||page==='Security'))||(x==='Student Management'&&['Student accounts','Exam performance','Student requests'].includes(page))}" onclick="this.textContent==='Sign out'?signOut():route(this.textContent)">${x}</button>`).join('');({'Overview':home,'Question bank':bank,'Results':historyView,'Notifications':teacherNotificationsView,'Scheduled exams':scheduledExamsView,'System check':examReadinessView,'Sign in':signInView,'Password reset':studentPasswordResetView,'Import CSV':csvImportView,'Student accounts':studentAccountsView,'Exam performance':()=>studentAccountsView('performance'),'Student requests':()=>studentAccountsView('requests'),'Teacher Profile':teacherSecurityView,'Teacher profile':teacherSecurityView,'Student Management':studentManagementView,'Security':teacherSecurityView,'My profile':studentProfileView,'Setup':setup}[page]||home)()}
 function home(){if(hosted&&!teacher){main.innerHTML='<section class="hero"><h1>Quiznexa exams</h1><p>Sign in with your student ID to start a camera-monitored exam.</p><button class="primary" onclick="route(\'Setup\')">' + (authToken?'Start exam':'Sign in') + '</button></section>';return;}main.innerHTML=`<section class="hero"><h1>Practice dashboard</h1><p>Build a timed quiz from your question bank.</p><button class="primary" onclick="route('Setup')">Start a quiz →</button></section><div class="stats">${[[questions.length,'Questions'],[subjects().length,'Subjects'],[results.length,'Quizzes completed']].map(([v,k])=>`<div class="stat"><b>${v}</b>${k}</div>`).join('')}</div><div class="columns"><section class="card"><h2>Your subjects</h2>${subjects().map(s=>{const n=questions.filter(q=>q.subject===s).length;return `<div class="item"><div class="row spread"><b>${esc(s)}</b><small>${n} questions</small></div><div class="line"><i style="width:${100*n/questions.length}%"></i></div></div>`}).join('')||'Add a question to get started.'}</section><section class="card"><h2>Recent results</h2>${results.slice(0,3).map(r=>`<div class="item row spread"><b>${esc(r.subject)}</b><span class="tag">${r.score} / ${r.total}</span></div>`).join('')||'<p class="muted">Finish your first quiz to see your score here.</p>'}</section></div>`}
 function bank(){if(hosted&&!teacher)return route('Overview');main.innerHTML='<div class="row spread"><h1>Question bank</h1><button class="primary" onclick="edit()">Add question</button></div><div class="toolbar"><input id="search" aria-label="Search questions" placeholder="Search by question or subject"></div><div id="list"></div>';const search=document.querySelector('#search');search.oninput=()=>list(search.value);list('');if(hosted){const action=main.querySelector('button[onclick="edit()"]');action.hidden=!teacher;action.textContent='Import CSV';action.onclick=()=>route('Import CSV')}}
 function list(term){const matches=questions.filter(q=>(q.prompt+' '+q.subject).toLowerCase().includes(term.toLowerCase()));document.querySelector('#list').innerHTML=matches.map(q=>`<article class="card question"><small>${esc(q.subject)} · ${esc(q.difficulty)}</small><h3>${esc(q.prompt)}</h3>${hosted?'':`<div class="row actions"><button onclick="edit(${q.id})">Edit</button><button onclick="removeQuestion(${q.id})">Delete</button></div>`}</article>`).join('')||'No matching questions.'}
@@ -3256,12 +3257,51 @@ function examAccessMessage(state) {
   };
 }
 
+let readinessToken = null;
+
+function examReadinessChecks() {
+  return [
+    ['Secure connection', window.isSecureContext === true],
+    ['Camera and microphone access support', typeof navigator.mediaDevices?.getUserMedia === 'function'],
+    ['Camera frame processing', Boolean(document.createElement('canvas').getContext('2d'))],
+    ['Microphone processing', typeof (window.AudioContext || window.webkitAudioContext) === 'function'],
+    ['Secure session identifiers', typeof window.crypto?.randomUUID === 'function'],
+  ];
+}
+
+function examReadinessView(next = 'My profile') {
+  if (!authToken) return route('Sign in');
+  if (teacher) return route('Teacher Profile');
+  const checks = examReadinessChecks();
+  const ready = checks.every(([,passed]) => passed);
+  readinessToken = ready ? authToken : null;
+  main.innerHTML = `<section class="card narrow"><h1>System check</h1>
+    <p>${ready ? 'This browser supports the tools required for the exam.' : 'Resolve the checks below before opening an exam.'}</p>
+    <ul>${checks.map(([label,passed]) => `<li>${esc(label)} <strong>${passed ? 'Passed' : 'Unavailable'}</strong></li>`).join('')}</ul>
+    <p>Camera and microphone permissions are requested when you start an exam.</p>
+    <p>Switch off browser extensions before the exam. Quiznexa cannot verify which extensions are installed or enabled in this browser.</p>
+    <div class="row actions"><button type="button" data-check-again>Check again</button>
+    <button type="button" class="primary" data-check-continue>Continue to profile</button></div></section>`;
+  main.querySelector('[data-check-again]').onclick = () => examReadinessView(next);
+  const proceed = main.querySelector('[data-check-continue]');
+  proceed.disabled = !ready;
+  proceed.textContent = next === 'Scheduled exams' ? 'Back to scheduled exams' : next === 'Setup' ? 'Continue to exam setup' : 'Continue to profile';
+  proceed.onclick = () => route(next);
+}
+
+function requireExamReadiness(next) {
+  if (!hosted || teacher || (readinessToken === authToken && examReadinessChecks().every(([,passed]) => passed))) return true;
+  examReadinessView(next);
+  return false;
+}
+
 async function setup() {
   if (!hosted) return setupForm();
   if (!authToken) {
     page = 'Sign in';
     return render();
   }
+  if (!requireExamReadiness('Setup')) return;
   main.innerHTML = '<section class="card narrow"><p role="status">Checking exam eligibility…</p></section>';
   const panel = main.firstElementChild;
   try {
@@ -3690,6 +3730,7 @@ function scheduledExamsView() {
 }
 
 function scheduledExamJoin(exam) {
+  if (!requireExamReadiness('Scheduled exams')) return;
   main.innerHTML = `<section class="card narrow"><h1>${esc(exam.title)}</h1>
     <form class="actions"><label>4-digit exam code <input name="code" type="password" inputmode="numeric" minlength="4" maxlength="4" pattern="[0-9]{4}" autocomplete="off" required></label>
     <button class="primary actions">Verify ID and start</button>
