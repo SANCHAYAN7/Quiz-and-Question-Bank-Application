@@ -9,6 +9,7 @@
 #reread-card-fields[hidden]{display:none}
 .student-score-graph{display:grid;gap:7px;margin:12px 0}.student-score-graph>div{display:grid;grid-template-columns:84px minmax(60px,1fr) 48px;align-items:center;gap:10px}.score-track{height:12px;border-radius:8px;background:#e2e8f0;overflow:hidden}.score-track>div{height:100%;background:#15803d}
 .teacher-mfa-qr-image{display:block;max-width:100%;height:auto;aspect-ratio:1;padding:8px;background:#fff;margin:8px 0 14px;box-sizing:border-box;image-rendering:pixelated}#teacher-totp-secret{overflow-wrap:anywhere}
+.teacher-mfa-qr-local{display:inline-block;padding:12px;background:#fff;margin:8px 0 14px;max-width:100%;box-sizing:border-box}.teacher-mfa-qr-local canvas,.teacher-mfa-qr-local img{max-width:100%;height:auto;image-rendering:pixelated}
 </style>
 <header><div><div class="brand"><span class="mark">◈</span>Quiz Studio</div><nav aria-label="Workspace"></nav></div></header>
 <main id="main"></main><dialog id="editor"></dialog>
@@ -1879,6 +1880,59 @@ function teacherMfaQrSource(payload) {
   }
 }
 
+
+let authenticatorQrLibrary;
+function loadAuthenticatorQr() {
+  if (typeof globalThis.QRCode === 'function') return Promise.resolve(globalThis.QRCode);
+  if (!authenticatorQrLibrary) {
+    authenticatorQrLibrary = new Promise((resolve,reject)=>{
+      const script = document.createElement('script');
+      script.src='/vendor/qrcode.min.js';
+      script.onload=()=>typeof globalThis.QRCode==='function'?resolve(globalThis.QRCode):reject(Error('QR encoder unavailable.'));
+      script.onerror=()=>{script.remove();reject(Error('QR encoder could not load.'));};
+      document.head.append(script);
+    }).catch(error=>{authenticatorQrLibrary=null;throw error;});
+  }
+  return authenticatorQrLibrary;
+}
+
+function teacherOtpUri(totp) {
+  if (typeof totp?.uri === 'string' && /^otpauth:\/\/totp\//i.test(totp.uri)) return totp.uri;
+  const secret=String(totp?.secret||'').replace(/\s+/g,'').toUpperCase();
+  if(!/^[A-Z2-7]{16,128}$/.test(secret))throw Error('Invalid authenticator setup key.');
+  const query=new URLSearchParams({secret,issuer:'Quiznexa',algorithm:'SHA1',digits:'6',period:'30'});
+  return 'otpauth://totp/'+encodeURIComponent('Quiznexa:'+teacherEmail)+'?'+query;
+}
+
+async function showTeacherMfaQr(panel, totp) {
+  const qrBox=panel.querySelector('#teacher-mfa-qr');
+  const caption=document.createElement('p');
+  caption.textContent='Scan this QR code with your authenticator app.';
+  const canvas=document.createElement('div');
+  canvas.className='teacher-mfa-qr-local';
+  canvas.setAttribute('role','img');
+  canvas.setAttribute('aria-label','Quiznexa Teacher authenticator setup QR code');
+  qrBox.textContent='Generating QR code…';
+  try {
+    const Encoder=await loadAuthenticatorQr();
+    if(!qrBox.isConnected)return;
+    new Encoder(canvas,{text:teacherOtpUri(totp),width:228,height:228,colorDark:'#000000',colorLight:'#ffffff',correctLevel:Encoder.CorrectLevel.M});
+    qrBox.replaceChildren(caption,canvas);
+  } catch {
+    if(!qrBox.isConnected)return;
+    const source=teacherMfaQrSource(totp.qr_code);
+    if(!source){qrBox.replaceChildren();panel.querySelector('details').open=true;return;}
+    const image=document.createElement('img');
+    image.className='teacher-mfa-qr-image';
+    image.alt='Quiznexa Teacher authenticator setup QR code';
+    image.width=228;
+    image.height=228;
+    image.onerror=()=>{qrBox.replaceChildren();panel.querySelector('details').open=true;};
+    image.src=source;
+    qrBox.replaceChildren(caption,image);
+  }
+}
+
 function teacherMfaEnroll(panel) {
   if(teacherFactor){panel.textContent='An authenticator is already enabled for the teacher account.';return;}
   panel.innerHTML='<button type="button">Generate authenticator QR code</button><p role="status"></p>';
@@ -1907,25 +1961,12 @@ function teacherMfaEnroll(panel) {
       if(!enrollment?.id||!enrollment.totp?.secret)throw Error('Could not start authenticator enrollment. Check the Supabase MFA provider setting.');
       panel.innerHTML='<div id="teacher-mfa-qr"></div><details><summary>Enter setup key manually</summary><p>Add a time-based account named Quiznexa Teacher.</p><code id="teacher-totp-secret"></code></details><form class="actions"><label>Authenticator code <input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required></label><button class="primary actions">Enable MFA</button><p role="status"></p></form>';
       panel.querySelector('code').textContent=enrollment.totp.secret;
-      const qr=teacherMfaQrSource(enrollment.totp.qr_code);
-      if (qr) {
-        const qrBox=panel.querySelector('#teacher-mfa-qr');
-        const caption=document.createElement('p');
-        caption.textContent='Scan this QR code with your authenticator app.';
-        const image=document.createElement('img');
-        image.className='teacher-mfa-qr-image';
-        image.alt='Quiznexa Teacher authenticator setup QR code';
-        image.width=220;
-        image.height=220;
-        image.src=qr;
-        image.onerror=()=>{
-          qrBox.replaceChildren();
-          panel.querySelector('details').open=true;
-        };
-        qrBox.append(caption,image);
-      } else {
-        panel.querySelector('details').open=true;
-      }
+      void showTeacherMfaQr(panel,enrollment.totp);
+      const restart=document.createElement('button');
+      restart.type='button';
+      restart.textContent='Restart setup with a new QR code';
+      restart.onclick=()=>teacherMfaEnroll(panel);
+      panel.append(restart);
       const form=panel.querySelector('form');
       form.onsubmit=async event=>{
         event.preventDefault();
