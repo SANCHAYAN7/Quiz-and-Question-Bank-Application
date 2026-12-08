@@ -7,6 +7,7 @@
 .camera-options[hidden],.camera-options [hidden]{display:none}.camera-options label{display:flex;align-items:center;gap:8px}.camera-options input[type=range]{width:120px}
 .college-card-frame span.scanning-line::after{content:'';position:absolute;left:0;right:0;top:0;height:3px;background:#4ade80;box-shadow:0 0 9px #4ade80;animation:quiz-card-sweep 2.1s linear forwards}@keyframes quiz-card-sweep{to{top:calc(100% - 3px)}}@media(prefers-reduced-motion:reduce){.college-card-frame span.scanning-line::after{animation:none;top:50%}}
 #reread-card-fields[hidden]{display:none}
+.student-score-graph{display:grid;gap:7px;margin:12px 0}.student-score-graph>div{display:grid;grid-template-columns:84px minmax(60px,1fr) 48px;align-items:center;gap:10px}.score-track{height:12px;border-radius:8px;background:#e2e8f0;overflow:hidden}.score-track>div{height:100%;background:#15803d}
 </style>
 <header><div><div class="brand"><span class="mark">◈</span>Quiz Studio</div><nav aria-label="Workspace"></nav></div></header>
 <main id="main"></main><dialog id="editor"></dialog>
@@ -111,6 +112,7 @@ function signInView() {
       sessionStorage.setItem('quiznexa-session', authToken);
       await load();
       if (!authToken) throw Error('This account is not registered for Quiznexa exams.');
+      if (!teacher) void examAction('profile-login',{}).catch(()=>{});
       route(teacher ? 'Teacher profile' : 'My profile');
     } catch (error) {
       status.textContent = error.message;
@@ -1451,9 +1453,9 @@ async function readSelectedIdDetail(crop, field) {
   }
 }
 
-function renderStudentProfile(panel, student, profile) {
-  const editable = profile.status === 'draft' || profile.status === 'changes_requested';
-  panel.innerHTML = `<div class="row spread"><h1>My profile</h1><strong class="tag">${esc(profileStatus[profile.status])}</strong></div>
+function renderStudentProfile(panel, student, profile, teacherCapture = null) {
+  const editable = Boolean(teacherCapture) || profile.status === 'draft' || profile.status === 'changes_requested';
+  panel.innerHTML = `<div class="row spread"><h1>${teacherCapture ? 'Capture student ID' : 'My profile'}</h1><strong class="tag">${esc(profileStatus[profile.status])}</strong></div>
     ${profileDetails(student, profile)}
     ${profile.review_note ? '<p role="status">Teacher note ' + esc(profile.review_note) + '</p>' : ''}
     <div class="profile-images"></div>
@@ -1469,10 +1471,11 @@ function renderStudentProfile(panel, student, profile) {
         <label>Semester <input name="semester" maxlength="80" value="${esc(profile.semester)}"></label>
         <label>Section <input name="section" maxlength="80" value="${esc(profile.section)}"></label>
       </div>
-      <button type="submit" class="primary actions">Submit for approval</button><p role="status"></p>
+      <button type="submit" class="primary actions">${teacherCapture ? 'Save captured ID for review' : 'Submit for approval'}</button><p role="status"></p>
     </form>` : (profile.status === 'pending' ? '<p class="actions">Your teacher will review your ID card and details.</p>' : '')}
-    ${profile.submitted_at ? '<button type="button" class="actions" onclick="route(\'Setup\')">Start exam</button>' : '<p class="actions">Submit the live ID scan to unlock the exam.</p>'}`;
+    ${teacherCapture ? '<button type="button" id="back-to-teacher-student" class="actions">Back to student profile</button>' : profile.submitted_at ? '<button type="button" class="actions" onclick="route(\'Setup\')">Start exam</button>' : '<p class="actions">Submit the live ID scan to unlock the exam.</p>'}`;
   profileImages(panel, profile);
+  if(teacherCapture) panel.querySelector('#back-to-teacher-student').onclick=teacherCapture.onDone;
   const form = panel.querySelector('#my-profile-form');
   if (!form) return;
   let cardImage = null;
@@ -1575,8 +1578,13 @@ function renderStudentProfile(panel, student, profile) {
     status.textContent = 'Submitting for review…';
     try {
       const cardDetails = Object.fromEntries([...new FormData(form)].filter(([key]) => key.startsWith('scan_')).map(([key,value]) => [key.slice(5),value]));
-      const submitted = await examAction('profile-submit', {cardImage, profilePhoto, department, semester, section, scanned:cardDetails});
-      if (panel.isConnected) renderStudentProfile(panel, student, submitted.profile);
+      const submitted = await examAction(teacherCapture?'teacher-capture':'profile-submit', {
+        ...(teacherCapture?{email:teacherCapture.email}:{}),cardImage,profilePhoto,department,semester,section,scanned:cardDetails,
+      });
+      if(panel.isConnected){
+        if(teacherCapture)await teacherCapture.onDone();
+        else renderStudentProfile(panel, student, submitted.profile);
+      }
     } catch (error) {
       status.textContent = error.message;
     } finally {
@@ -1584,6 +1592,8 @@ function renderStudentProfile(panel, student, profile) {
     }
   };
 }
+
+let teacherSelectedStudent='';
 
 function studentManagementView() {
   if (!teacher) return route('Overview');
@@ -1624,6 +1634,40 @@ function studentManagementView() {
     }
   }
 
+
+  const teacherDate = new Intl.DateTimeFormat('en-IN',{
+    timeZone:'Asia/Kolkata',dateStyle:'medium',timeStyle:'short',
+  });
+  const when = value => value && Number.isFinite(Date.parse(value)) ? teacherDate.format(new Date(value)) : '—';
+  function duration(seconds) {
+    if (!Number.isInteger(seconds) || seconds<0) return '—';
+    const hours=Math.floor(seconds/3600);
+    const mins=Math.floor(seconds%3600/60);
+    const secs=seconds%60;
+    return (hours?hours+' hr ':'')+(mins?mins+' min ':'')+secs+' sec';
+  }
+
+  function studentActivityView(container, exams, events) {
+    const chronological=[...exams].reverse();
+    const graph=chronological.length ? `<div class="student-score-graph" aria-label="Exam scores in attempt order">${chronological.map((exam,index)=>{
+      const score=exam.total>0?Math.max(0,Math.min(100,Math.round(100*exam.score/exam.total))):0;
+      return `<div><span>Attempt ${index+1}</span><div class="score-track"><div style="width:${score}%"></div></div><strong>${score}%</strong></div>`;
+    }).join('')}</div>` : '<p>No exam attempts yet.</p>';
+    const attempts=exams.length?`<div class="tablewrap"><table><thead><tr><th>Subject</th><th>Started (IST)</th><th>Submitted (IST)</th><th>Elapsed time</th><th>Score</th></tr></thead><tbody>${exams.map(exam=>
+      `<tr><td>${esc(exam.subject)}</td><td>${esc(when(exam.started_at))}</td><td>${esc(when(exam.created))}</td><td>${esc(duration(exam.duration_seconds))}</td><td>${exam.score}/${exam.total}</td></tr>`
+    ).join('')}</tbody></table></div>`:'';
+    const labels={login:'Student signed in',logout:'Student signed out','profile-submitted':'Student submitted ID and profile','teacher-captured':'Teacher captured student ID'};
+    const log=events.map(event=>({name:labels[event.activity]||event.activity,at:event.occurred_at}));
+    for(const exam of exams){
+      if(exam.started_at)log.push({name:'Exam started',at:exam.started_at});
+      log.push({name:'Exam submitted',at:exam.created});
+    }
+    log.sort((a,b)=>Date.parse(b.at)-Date.parse(a.at));
+    const timeline=log.length?`<div class="tablewrap"><table><thead><tr><th>Activity</th><th>Date and time (IST)</th></tr></thead><tbody>${log.map(event=>`<tr><td>${esc(event.name)}</td><td>${esc(when(event.at))}</td></tr>`).join('')}</tbody></table></div>`:'<p>No recorded session activity.</p>';
+    container.innerHTML='<h3>Individual score graph</h3>'+graph+'<h3>Exam attempts</h3>'+attempts+
+      '<h3>Session log</h3>'+timeline;
+  }
+
   async function openProfile(email) {
     const generation = ++opening;
     selected = email;
@@ -1632,13 +1676,25 @@ function studentManagementView() {
       const {student, profile} = await examAction('teacher-profile', {email});
       if (!review.isConnected || generation !== opening) return;
       review.innerHTML = `<h2>${esc(student.full_name)}</h2><p><strong>${esc(profileStatus[profile.status])}</strong></p>
+        <div class="row actions"><button type="button" id="student-open-editor">Edit student</button><button type="button" id="teacher-capture-student">Capture student ID</button><button type="button" id="student-open-account">Account actions</button></div>
         ${profileDetails(student, profile)}<div class="profile-images"></div>
         ${profile.review_note ? '<p>Teacher note ' + esc(profile.review_note) + '</p>' : ''}
         ${profile.status === 'pending' ? `<form id="review-student-profile" class="actions">
           <label>Note if changes are needed <textarea name="note" maxlength="400"></textarea></label>
           <div class="row actions"><button class="primary" value="approved">Approve profile</button>
-          <button value="changes_requested">Request changes</button></div><p role="status"></p></form>` : ''}`;
+          <button value="changes_requested">Request changes</button></div><p role="status"></p></form>` : ''}
+        <section id="one-student-activity" class="actions"><p role="status">Loading exam and session history…</p></section>`;
       profileImages(review, profile);
+      review.querySelector('#student-open-editor').onclick=()=>{void openEditor(email);};
+      review.querySelector('#student-open-account').onclick=()=>{teacherSelectedStudent=email;route('Teacher profile');};
+      review.querySelector('#teacher-capture-student').onclick=()=>{
+        ++opening;
+        renderStudentProfile(review,student,profile,{email,onDone:async()=>{await openProfile(email);await refresh();}});
+      };
+      const activity=review.querySelector('#one-student-activity');
+      void examAction('teacher-activity',{email}).then(data=>{
+        if(activity.isConnected&&generation===opening)studentActivityView(activity,data.exams,data.events);
+      }).catch(error=>{if(activity.isConnected)activity.textContent=error.message;});
       review.focus();
       const form = review.querySelector('form');
       if (!form) return;
@@ -1884,7 +1940,7 @@ function studentAccountsView() {
   async function refresh() {
     const {students: roster} = await examAction('students', {});
     if (!form.isConnected) return;
-    const selected = select.value;
+    const selected = select.value || teacherSelectedStudent;
     students = roster;
     select.replaceChildren(...students.map(student => new Option(student.email + ' — ' + student.status, student.email)));
     if (students.some(student => student.email === selected)) select.value = selected;
@@ -2295,7 +2351,7 @@ async function verifyLiveExamId(form, attemptId) {
   });
 }
 
-function setupForm(){main.innerHTML=`<section class="card narrow"><h2>Set up your quiz</h2><form id="setup"><label for="subject">Subject</label><select id="subject">${options(['All',...subjects()])}</select><label for="difficulty">Difficulty</label><select id="difficulty">${options(['All','Easy','Medium','Hard'])}</select><label for="count">Number of questions</label><input type="number" id="count" value="5" min="1" required><p id="available" class="muted"></p>${hosted?'<button class="primary actions">Begin camera exam →</button><p class="muted">Camera exams require sign-in. Camera frames are processed on this device.</p><p role="status" id="camera-status"></p>':'<button class="primary actions">Begin practice →</button>'}</form></section>`;const form=document.querySelector('#setup'),{subject,difficulty,count}=form.elements;const pool=()=>questions.filter(q=>(subject.value==='All'||q.subject===subject.value)&&(difficulty.value==='All'||q.difficulty===difficulty.value));function update(){let n=pool().length;count.max=n;document.querySelector('#available').textContent=n+' available · 30 seconds per question'}form.onchange=update;update();let checking=false;form.onsubmit=async e=>{e.preventDefault();if(cameraStarting||checking)return;const monitored=hosted;if(monitored){checking=true;const status=form.querySelector('#camera-status');status.textContent='Checking exam eligibility…';try{const {state}=await examAction('exam-status',{});if(!form.isConnected)return;if(state!=='available'){examAccessMessage(state);return;}}catch(error){status.textContent=error.message;return;}finally{checking=false;}}const items=pool();for(let i=items.length-1;i>0;i--){let j=Math.floor(Math.random()*(i+1));[items[i],items[j]]=[items[j],items[i]]}const chosen=items.slice(0,Number(count.value));if(!chosen.length)return;const attemptId=hosted?crypto.randomUUID():null;if(monitored&&!teacher){checking=true;try{if(!await verifyLiveExamId(form,attemptId)||!form.isConnected)return;}finally{checking=false;}}if(monitored&&!await startExamCamera(form))return;session={attemptId,items:chosen,subject:subject.value,answers:Array(chosen.length).fill(0),index:0,end:Date.now()+30000*chosen.length};showQuestion();timer=setInterval(tick,250);if(examCamera)examCamera.check=setInterval(checkExamCamera,250)}}
+function setupForm(){main.innerHTML=`<section class="card narrow"><h2>Set up your quiz</h2><form id="setup"><label for="subject">Subject</label><select id="subject">${options(['All',...subjects()])}</select><label for="difficulty">Difficulty</label><select id="difficulty">${options(['All','Easy','Medium','Hard'])}</select><label for="count">Number of questions</label><input type="number" id="count" value="5" min="1" required><p id="available" class="muted"></p>${hosted?'<button class="primary actions">Begin camera exam →</button><p class="muted">Camera exams require sign-in. Camera frames are processed on this device.</p><p role="status" id="camera-status"></p>':'<button class="primary actions">Begin practice →</button>'}</form></section>`;const form=document.querySelector('#setup'),{subject,difficulty,count}=form.elements;const pool=()=>questions.filter(q=>(subject.value==='All'||q.subject===subject.value)&&(difficulty.value==='All'||q.difficulty===difficulty.value));function update(){let n=pool().length;count.max=n;document.querySelector('#available').textContent=n+' available · 30 seconds per question'}form.onchange=update;update();let checking=false;form.onsubmit=async e=>{e.preventDefault();if(cameraStarting||checking)return;const monitored=hosted;if(monitored){checking=true;const status=form.querySelector('#camera-status');status.textContent='Checking exam eligibility…';try{const {state}=await examAction('exam-status',{});if(!form.isConnected)return;if(state!=='available'){examAccessMessage(state);return;}}catch(error){status.textContent=error.message;return;}finally{checking=false;}}const items=pool();for(let i=items.length-1;i>0;i--){let j=Math.floor(Math.random()*(i+1));[items[i],items[j]]=[items[j],items[i]]}const chosen=items.slice(0,Number(count.value));if(!chosen.length)return;const attemptId=hosted?crypto.randomUUID():null;if(monitored&&!teacher){checking=true;try{if(!await verifyLiveExamId(form,attemptId)||!form.isConnected)return;}finally{checking=false;}}if(monitored&&!await startExamCamera(form))return;if(monitored&&!teacher){checking=true;try{await examAction('exam-start',{attemptId});if(!form.isConnected){stopExamCamera();return;}}catch(error){stopExamCamera();form.querySelector('#camera-status').textContent=error.message;return;}finally{checking=false;}}session={attemptId,items:chosen,subject:subject.value,answers:Array(chosen.length).fill(0),index:0,end:Date.now()+30000*chosen.length};showQuestion();timer=setInterval(tick,250);if(examCamera)examCamera.check=setInterval(checkExamCamera,250)}}
 function tick(){if(!session||session.paused)return;const seconds=Math.max(0,Math.ceil((session.end-Date.now())/1000));document.querySelector('.clock').textContent=Math.floor(seconds/60)+':'+String(seconds%60).padStart(2,'0');if(!seconds)finish()}
 function showQuestion(){const {items,index,answers}=session,q=items[index];main.innerHTML=`<section class="card narrow"><div class="row spread"><span class="tag">${esc(q.subject)} · ${esc(q.difficulty)}</span><b class="clock" aria-label="Time left"></b></div><div class="line"><i style="width:${100*(index+1)/items.length}%"></i></div><p class="muted">Question ${index+1} of ${items.length}</p><h2>${esc(q.prompt)}</h2>${keys.map((k,i)=>`<button class="option" aria-pressed="${answers[index]===i+1}" onclick="choose(${i+1})"><b>${k.toUpperCase()}</b>${esc(q[k])}</button>`).join('')}<div class="row spread actions"><small>You can leave a question unanswered.</small><button class="primary" onclick="advance()">${index===items.length-1?'Submit quiz':'Next question →'}</button></div></section>`;tick()}
 function choose(answer){session.answers[session.index]=answer;document.querySelectorAll('.option').forEach((el,i)=>el.setAttribute('aria-pressed',i+1===answer))}
