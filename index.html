@@ -98,9 +98,20 @@ dialog::backdrop{background:#101a3299}
 .score-track>div{background:var(--accent)}
 .student-management-section:empty{display:none}
 .student-management-section .card{overflow-wrap:anywhere}
+#student-watermark{position:fixed;inset:0;width:100%;height:100%;z-index:100;pointer-events:none;user-select:none}
+#student-watermark text{font:650 14px "Segoe UI",system-ui,sans-serif;fill:#273f89;fill-opacity:.17}
+#student-watermark[hidden]{display:none}
 </style>
 <header><div><div class="brand"><span class="mark" aria-hidden="true">Q</span>Quiznexa</div><nav aria-label="Workspace"></nav></div></header>
 <main id="main"></main><dialog id="editor"></dialog>
+<svg id="student-watermark" aria-hidden="true" focusable="false" hidden>
+  <defs>
+    <pattern id="student-watermark-tiles" width="300" height="108" patternUnits="userSpaceOnUse" patternTransform="rotate(-24)">
+      <text id="student-watermark-email" x="12" y="54" textLength="280" lengthAdjust="spacingAndGlyphs"></text>
+    </pattern>
+  </defs>
+  <rect width="100%" height="100%" fill="url(#student-watermark-tiles)"/>
+</svg>
 <script>
 const main=document.querySelector('main'), nav=document.querySelector('nav'), dialog=document.querySelector('dialog');
 let questions=[],results=[],page='Overview',session=null,timer;
@@ -116,6 +127,15 @@ const publicKey = "sb_publishable_aV5cqEnDbeXmdM6nn11KTw_OoYFDbol";
 const teacherEmail = 'sanchayan.b1@gmail.com';
 let authToken = hosted ? sessionStorage.getItem('quiznexa-session') : null;
 let teacher = false;
+
+function setStudentWatermark(email = '') {
+  const watermark = document.getElementById('student-watermark');
+  const label = document.getElementById('student-watermark-email');
+  label.textContent = email;
+  if (email.length > 33) label.setAttribute('textLength', '280');
+  else label.removeAttribute('textLength');
+  watermark.toggleAttribute('hidden', !email);
+}
 let teacherFactor = null;
 function tokenAal(token){try{return JSON.parse(atob(token.split('.')[1].replace(/-/g,'+').replace(/_/g,'/'))).aal;}catch{return '';}}
 
@@ -151,6 +171,7 @@ async function load() {
   }
 
   teacher = false;
+  setStudentWatermark();
   teacherFactor = null;
   questions = [];
   results = [];
@@ -164,6 +185,7 @@ async function load() {
       sessionStorage.removeItem('quiznexa-session');
       return;
     }
+    if (!teacher) setStudentWatermark(account.email);
     if(teacher){
       teacherFactor=(account.factors||[]).find(factor=>factor.status==='verified'&&factor.factor_type==='totp')||null;
       if(teacherFactor&&tokenAal(authToken)!=='aal2')return;
@@ -178,6 +200,7 @@ async function load() {
     }
   } catch (error) {
     if (error.status !== 401) throw error;
+    setStudentWatermark();
     authToken = null;
     sessionStorage.removeItem('quiznexa-session');
   }
@@ -273,6 +296,7 @@ async function signOut() {
   } finally {
     authToken = null;
     teacher = false;
+    setStudentWatermark();
     sessionStorage.removeItem('quiznexa-session');
     results = [];
     route('Overview');
