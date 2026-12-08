@@ -307,54 +307,52 @@ function checkExamCamera() {
   }
 }
 
+
 function pauseExam(reason) {
   if (!examCamera || !session || session.paused) return;
-  session.paused = true;
-  session.remaining = Math.max(0, session.end - Date.now());
-  main.innerHTML = '<section class="card narrow"><h2>Exam paused</h2><p role="alert">' + esc(reason) + '</p><p>Ask your teacher to unlock this exam.</p><form id="resume-exam" class="actions"><label>Teacher admin key <input name="key" type="password" autocomplete="off" required></label><label>Teacher PIN <input name="pin" type="password" inputmode="numeric" autocomplete="off" required></label><div class="actions"><button class="primary">Resume exam</button></div><p role="status" id="resume-status"></p></form></section>';
-  const form = document.querySelector('#resume-exam');
-  for (const input of form.querySelectorAll('input')) {
-    for (const eventName of ['copy', 'cut', 'paste', 'drop']) {
-      input.addEventListener(eventName, event => event.preventDefault());
-    }
-  }
-  form.onsubmit = async event => {
-    event.preventDefault();
-    const pausedSession = session;
-    const fields = new FormData(form);
-    const status = form.querySelector('#resume-status');
-    const button = form.querySelector('button');
-    button.disabled = true;
+  const pausedSession=session;
+  session.paused=true;
+  session.remaining=Math.max(0,session.end-Date.now());
+  main.innerHTML='<section class="card narrow"><h2>Exam paused</h2><p role="alert">'+esc(reason)+'</p><p>Resume requires approval from the teacher dashboard.</p><div class="row actions"><button id="check-exam-resume" class="primary">Check teacher approval</button><button id="request-exam-resume">Resend request</button></div><p id="resume-status" role="status"></p></section>';
+  const check=main.querySelector('#check-exam-resume');
+  const resend=main.querySelector('#request-exam-resume');
+  const status=main.querySelector('#resume-status');
+  async function request() {
+    if(teacher)return;
+    resend.disabled=true;
     try {
-      const response = await fetch(database + '/functions/v1/quiz-csv-import?action=resume', {
-        method: 'POST',
-        headers: {apikey: publicKey, Authorization: 'Bearer ' + authToken, 'X-Admin-Key': fields.get('key').trim(), 'X-Resume-Pin': fields.get('pin').trim()},
-      });
-      const approval = await response.json();
-      if (!response.ok || !approval.approved) throw Error(approval.error || 'Teacher authorization failed.');
-      if (session !== pausedSession || !examCamera) return;
-      if (!examCamera.stream.getVideoTracks().some(track => track.readyState === 'live')) {
-        const stream = await navigator.mediaDevices.getUserMedia({video: {facingMode: 'user'}, audio: false});
-        if (session !== pausedSession || !examCamera) {
-          stream.getTracks().forEach(track => track.stop());
-          return;
-        }
-        examCamera.stream = stream;
-        examCamera.video.srcObject = stream;
+      await examAction('request-exam-resume',{attemptId:pausedSession.attemptId});
+      if(status.isConnected)status.textContent='Request sent. Check approval after your teacher responds.';
+    } catch(error) {
+      if(status.isConnected)status.textContent=error.message;
+    } finally {resend.disabled=false;}
+  }
+  resend.onclick=request;
+  if(teacher){resend.hidden=true;check.textContent='Resume teacher preview';}
+  else void request();
+  check.onclick=async()=>{
+    check.disabled=true;
+    resend.disabled=true;
+    try {
+      if(session!==pausedSession||!examCamera)return;
+      if(!examCamera.stream.getVideoTracks().some(track=>track.readyState==='live')){
+        const stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'user'},audio:false});
+        if(session!==pausedSession||!examCamera){stream.getTracks().forEach(track=>track.stop());return;}
+        examCamera.stream=stream;
+        examCamera.video.srcObject=stream;
         await examCamera.video.play();
       }
-      if (session !== pausedSession || !examCamera) return;
-      form.reset();
-      session.end = Date.now() + session.remaining;
-      examCamera.awaySince = null;
-      examCamera.lastFrame = -1;
-      session.paused = false;
+      if(session!==pausedSession||!examCamera)return;
+      const approval=teacher?{approved:true}:await examAction('check-exam-resume',{attemptId:pausedSession.attemptId});
+      if(session!==pausedSession||!examCamera)return;
+      if(!approval.approved){status.textContent='Waiting for your teacher to approve.';return;}
+      session.end=Date.now()+session.remaining;
+      examCamera.awaySince=null;
+      examCamera.lastFrame=-1;
+      session.paused=false;
       showQuestion();
-    } catch (error) {
-      status.textContent = error.message;
-    } finally {
-      button.disabled = false;
-    }
+    }catch(error){status.textContent=error.message;}
+    finally{check.disabled=false;resend.disabled=false;}
   };
 }
 
@@ -1797,7 +1795,7 @@ function studentManagementView() {
         try {
           const result = await examAction('set-profile-password', {email,password,confirmation}, key.trim());
           passwordForm.reset();
-          status.textContent = result.retained ? 'Password changed and saved.' : 'Password changed. The saved-password download could not be updated.';
+          status.textContent = 'Password changed.';
         } catch (error) {
           status.textContent = error.message;
         } finally {
@@ -1824,6 +1822,65 @@ function studentManagementView() {
   }, 15000);
 }
 
+
+function teacherSecurityView() {
+  if(!teacher)return route('Overview');
+  main.innerHTML=`<section class="card"><h1>Teacher security</h1>
+    <form id="teacher-password-change" class="actions"><h2>Change teacher password</h2>
+      <label>Current password <input type="password" name="current" autocomplete="current-password" required></label>
+      <label>New password <input type="password" name="password" autocomplete="new-password" minlength="12" maxlength="72" required></label>
+      <label>Confirm new password <input type="password" name="confirmation" autocomplete="new-password" minlength="12" maxlength="72" required></label>
+      <button class="primary actions">Change teacher password</button><p role="status"></p>
+    </form>
+    <form id="teacher-admin-rotate" class="actions"><h2>Rotate admin key</h2>
+      <label>Current admin key <input type="password" name="key" autocomplete="off" required></label>
+      <label><input type="checkbox" required> Replace the old admin key immediately</label>
+      <button class="primary actions">Generate new admin key</button><p role="status"></p><div id="new-admin-key"></div>
+    </form></section>`;
+  const change=main.querySelector('#teacher-password-change');
+  change.onsubmit=async event=>{
+    event.preventDefault();
+    const {current,password,confirmation}=Object.fromEntries(new FormData(change));
+    const status=change.querySelector('[role="status"]');
+    if(password!==confirmation||password===current){status.textContent='Enter a different new password and repeat it exactly.';return;}
+    const button=change.querySelector('button');
+    button.disabled=true;
+    try{
+      const account=await supabase('/auth/v1/token?grant_type=password',{method:'POST',readBody:true,body:JSON.stringify({email:teacherEmail,password:current})},null);
+      if(!account?.access_token)throw Error('Could not verify your current password.');
+      await supabase('/auth/v1/user',{method:'PUT',body:JSON.stringify({password})},account.access_token);
+      change.reset();
+      await signOut();
+    }catch(error){status.textContent=error.message;}
+    finally{button.disabled=false;}
+  };
+  const rotate=main.querySelector('#teacher-admin-rotate');
+  rotate.onsubmit=async event=>{
+    event.preventDefault();
+    const current=new FormData(rotate).get('key').trim();
+    const button=rotate.querySelector('button');
+    const status=rotate.querySelector('[role="status"]');
+    const display=rotate.querySelector('#new-admin-key');
+    display.replaceChildren();
+    button.disabled=true;
+    try{
+      const {key}=await examAction('rotate-admin-key',{},current);
+      rotate.reset();
+      if(!rotate.isConnected)return;
+      const value=document.createElement('code');
+      value.textContent=key;
+      const copy=document.createElement('button');
+      copy.type='button';copy.textContent='Copy new admin key';
+      copy.onclick=async()=>{
+        try{await navigator.clipboard.writeText(key);status.textContent='New key copied.';}catch{status.textContent='Clipboard unavailable. Select and copy the key.';}
+      };
+      display.append(value,copy);
+      status.textContent='New key created. Save it before leaving this page.';
+    }catch(error){status.textContent=error.message;}
+    finally{button.disabled=false;}
+  };
+}
+
 function studentAccountsView() {
   if (!teacher) return route('Overview');
   main.innerHTML = `<section class="card">
@@ -1838,16 +1895,17 @@ function studentAccountsView() {
       <div class="row actions">
         <button type="button" id="copy-student-id">Copy student ID</button>
         <button type="button" data-action="enroll-one">Create this student login</button>
-        <button type="button" data-action="student-password">Download saved password</button>
+
         <button type="button" data-action="reset-password">Reset password</button>
         <button type="button" data-action="suspend">Suspend</button>
         <button type="button" data-action="reactivate">Reactivate</button>
       </div>
-      <div class="row actions"><button type="button" data-action="enroll">Create missing student logins</button><button type="button" data-action="reset-class-passwords">Reset all to short passwords</button></div>
+      <div class="row actions"><button type="button" data-action="enroll">Create missing student logins</button></div>
       <p class="actions" role="status"></p>
       <div id="student-download"></div>
     </form>
     <dialog id="student-action-confirm" aria-labelledby="student-action-title"><h2 id="student-action-title">Confirm account action</h2><p id="student-action-message"></p><form method="dialog" class="row actions"><button value="cancel" autofocus>Cancel</button><button class="primary" value="confirm">Confirm</button></form></dialog>
+    <section id="teacher-resume-requests" class="actions"><h2>Paused exams</h2><button type="button" id="refresh-paused-exams">Refresh paused exams</button><div id="paused-exam-list"></div></section>
     <section id="teacher-retake-requests" class="actions"><h2>Re-exam requests</h2><button type="button" id="refresh-retakes">Refresh re-exam requests</button><div id="retake-request-list"></div></section>
     <section id="teacher-reset-requests" class="actions"><h2>Password reset requests</h2><button type="button" id="refresh-reset-requests">Refresh requests</button><div id="reset-request-list"></div></section>
     <section id="student-performance" class="actions" aria-label="Student exam performance"></section>
@@ -1931,9 +1989,7 @@ function studentAccountsView() {
       const allowed = {
         enroll: students.some(student => student.status === 'pending'),
         'enroll-one': selected?.status === 'pending',
-        'reset-class-passwords': students.some(student => student.status !== 'pending'),
         'set-makaut-roll': Boolean(selected),
-        'student-password': selected && selected.status !== 'pending',
         'reset-password': selected && selected.status !== 'pending',
         suspend: selected?.status === 'active',
         reactivate: selected?.status === 'suspended',
@@ -2001,7 +2057,6 @@ function studentAccountsView() {
       const prompts = {
         enroll: 'Create login IDs and passwords for all pending students?',
         'enroll-one': 'Create the login ID and password for ' + email + '?',
-        'reset-class-passwords': 'Replace all student passwords with first name + two random digits + @ + class roll? Old passwords will stop working. Download the new list after the reset.',
         'reset-password': 'Reset the password for ' + email + '? The old password will stop working.',
         suspend: 'Suspend sign-in for ' + email + '?',
         reactivate: 'Restore sign-in for ' + email + '?',
@@ -2015,27 +2070,17 @@ function studentAccountsView() {
         const result = await examAction(action, {email, makautRoll}, keyField.value.trim());
         keyField.value = '';
         if (!form.isConnected) return;
-        if (action === 'reset-class-passwords') {
-          if (result.updated.length) {
-            offerDownload(result.updated);
-            downloadStudentLogins(result.updated);
-          }
-          status.textContent = result.updated.length + ' passwords reset, ' + result.failed.length + ' failed, ' + result.missing.length + ' pending account creation.';
-          if (result.updated.some(account => account.retained === false)) status.textContent += ' Download the new list now. Some passwords could not be saved.';
-        } else if (action === 'enroll' || action === 'enroll-one') {
+        if (action === 'enroll' || action === 'enroll-one') {
           if (result.created.length) {
             offerDownload(result.created);
             downloadStudentLogins(result.created);
           }
           status.textContent = result.created.length + ' created, ' + result.existing.length + ' already present, ' + result.failed.length + ' failed.';
-          if (result.created.some(account => account.retained === false)) status.textContent += ' Download the new logins now. Some passwords could not be saved.';
         } else if (action === 'set-makaut-roll') {
           status.textContent = 'MAKAUT roll saved for ' + email + '.';
-        } else if (action === 'reset-password' || action === 'student-password') {
+        } else if (action === 'reset-password') {
           offerDownload([result]);
-          if (action === 'student-password') downloadStudentLogins([result]);
-          status.textContent = action === 'student-password' ? 'Password ready for ' + email + '.' : 'Password reset for ' + email + '.';
-          if (result.retained === false) status.textContent += ' Download it now. The new password could not be saved.';
+          status.textContent = 'Password reset for ' + email + '. Download the new credentials before leaving.';
         } else {
           status.textContent = email + (action === 'suspend' ? ' suspended.' : ' reactivated.');
         }
@@ -2091,7 +2136,7 @@ function studentAccountsView() {
         select.value = result.email;
         select.dispatchEvent(new Event('change'));
         offerDownload([result]);
-        status.textContent = 'Password reset approved for ' + result.email + '.' + (result.retained ? '' : ' Download it now. The password could not be saved.');
+        status.textContent = 'Password reset approved for ' + result.email + '.';
       } else {
         status.textContent = 'Password reset request rejected.';
       }
@@ -2147,6 +2192,35 @@ function studentAccountsView() {
   document.querySelector('#refresh-retakes').onclick = () => { if (!approvingRetake) void refreshRetakes(); };
   void refreshRetakes();
 
+  const pauses = document.querySelector('#paused-exam-list');
+  let approvingPause=false;
+  async function refreshPauses(message='') {
+    pauses.textContent='Loading paused exams…';
+    try {
+      const {requests}=await examAction('exam-resume-requests',{});
+      if(!pauses.isConnected)return;
+      pauses.innerHTML=(message?'<p role="status">'+esc(message)+'</p>':'')+(requests.length?requests.map(item=>
+        `<article class="card actions"><p>${esc(item.student_id)} · ${esc(item.requested_at)}</p><button type="button" data-pause="${esc(item.id)}">Approve exam resume</button></article>`
+      ).join(''):'<p>No pending resume requests.</p>');
+    }catch(error){if(pauses.isConnected)pauses.textContent=error.message;}
+  }
+  pauses.onclick=async event=>{
+    const button=event.target.closest('button[data-pause]');
+    if(!button||approvingPause)return;
+    if(!await confirmChange('Allow this student to continue the paused exam?'))return;
+    approvingPause=true;
+    button.disabled=true;
+    try{
+      await examAction('approve-exam-resume',{id:button.dataset.pause});
+      if(pauses.isConnected)await refreshPauses('Exam resume approved.');
+    }catch(error){
+      const notice=document.createElement('p');notice.textContent=error.message;pauses.prepend(notice);
+    }finally{approvingPause=false;button.disabled=false;}
+  };
+  document.querySelector('#refresh-paused-exams').onclick=()=>{if(!approvingPause)void refreshPauses();};
+  void refreshPauses();
+
+
 
   status.textContent = 'Loading student accounts…';
   refresh().then(() => {status.textContent = '';}).catch(error => {status.textContent = error.message;}).finally(() => {
@@ -2190,7 +2264,7 @@ function showExamSubmission(attempt) {
 }
 
 function route(next){if(session&&!confirm('Leave this unfinished quiz?'))return;clearInterval(timer);stopExamCamera();session=null;page=next;render()}
-function render(){syncProfilePresence();nav.innerHTML=(hosted?['Overview',...(teacher?['Question bank','Results','Teacher profile','Student Management']:authToken?['My profile']:[]),authToken?'Sign out':'Sign in']:['Overview','Question bank','Results']).map(x=>`<button aria-current="${x===page}" onclick="this.textContent==='Sign out'?signOut():route(this.textContent)">${x}</button>`).join('');({'Overview':home,'Question bank':bank,'Results':historyView,'Sign in':signInView,'Password reset':studentPasswordResetView,'Import CSV':csvImportView,'Student accounts':studentAccountsView,'Teacher profile':studentAccountsView,'Student Management':studentManagementView,'My profile':studentProfileView,'Setup':setup}[page]||home)()}
+function render(){syncProfilePresence();nav.innerHTML=(hosted?['Overview',...(teacher?['Question bank','Results','Teacher profile','Student Management','Security']:authToken?['My profile']:[]),authToken?'Sign out':'Sign in']:['Overview','Question bank','Results']).map(x=>`<button aria-current="${x===page}" onclick="this.textContent==='Sign out'?signOut():route(this.textContent)">${x}</button>`).join('');({'Overview':home,'Question bank':bank,'Results':historyView,'Sign in':signInView,'Password reset':studentPasswordResetView,'Import CSV':csvImportView,'Student accounts':studentAccountsView,'Teacher profile':studentAccountsView,'Student Management':studentManagementView,'Security':teacherSecurityView,'My profile':studentProfileView,'Setup':setup}[page]||home)()}
 function home(){if(hosted&&!teacher){main.innerHTML='<section class="hero"><h1>Quiznexa exams</h1><p>Sign in with your student ID to start a camera-monitored exam.</p><button class="primary" onclick="route(\'Setup\')">' + (authToken?'Start exam':'Sign in') + '</button></section>';return;}main.innerHTML=`<section class="hero"><h1>Practice dashboard</h1><p>Build a timed quiz from your question bank.</p><button class="primary" onclick="route('Setup')">Start a quiz →</button></section><div class="stats">${[[questions.length,'Questions'],[subjects().length,'Subjects'],[results.length,'Quizzes completed']].map(([v,k])=>`<div class="stat"><b>${v}</b>${k}</div>`).join('')}</div><div class="columns"><section class="card"><h2>Your subjects</h2>${subjects().map(s=>{const n=questions.filter(q=>q.subject===s).length;return `<div class="item"><div class="row spread"><b>${esc(s)}</b><small>${n} questions</small></div><div class="line"><i style="width:${100*n/questions.length}%"></i></div></div>`}).join('')||'Add a question to get started.'}</section><section class="card"><h2>Recent results</h2>${results.slice(0,3).map(r=>`<div class="item row spread"><b>${esc(r.subject)}</b><span class="tag">${r.score} / ${r.total}</span></div>`).join('')||'<p class="muted">Finish your first quiz to see your score here.</p>'}</section></div>`}
 function bank(){if(hosted&&!teacher)return route('Overview');main.innerHTML='<div class="row spread"><h1>Question bank</h1><button class="primary" onclick="edit()">Add question</button></div><div class="toolbar"><input id="search" aria-label="Search questions" placeholder="Search by question or subject"></div><div id="list"></div>';const search=document.querySelector('#search');search.oninput=()=>list(search.value);list('');if(hosted){const action=main.querySelector('button[onclick="edit()"]');action.hidden=!teacher;action.textContent='Import CSV';action.onclick=()=>route('Import CSV')}}
 function list(term){const matches=questions.filter(q=>(q.prompt+' '+q.subject).toLowerCase().includes(term.toLowerCase()));document.querySelector('#list').innerHTML=matches.map(q=>`<article class="card question"><small>${esc(q.subject)} · ${esc(q.difficulty)}</small><h3>${esc(q.prompt)}</h3>${hosted?'':`<div class="row actions"><button onclick="edit(${q.id})">Edit</button><button onclick="removeQuestion(${q.id})">Delete</button></div>`}</article>`).join('')||'No matching questions.'}
