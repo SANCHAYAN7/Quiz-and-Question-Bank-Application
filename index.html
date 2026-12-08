@@ -10,6 +10,13 @@
 .student-score-graph{display:grid;gap:7px;margin:12px 0}.student-score-graph>div{display:grid;grid-template-columns:84px minmax(60px,1fr) 48px;align-items:center;gap:10px}.score-track{height:12px;border-radius:8px;background:#e2e8f0;overflow:hidden}.score-track>div{height:100%;background:#15803d}
 .teacher-mfa-qr-image{display:block;max-width:100%;height:auto;aspect-ratio:1;padding:8px;background:#fff;margin:8px 0 14px;box-sizing:border-box;image-rendering:pixelated}#teacher-totp-secret{overflow-wrap:anywhere}
 .teacher-mfa-qr-local{display:inline-block;padding:12px;background:#fff;margin:8px 0 14px;max-width:100%;box-sizing:border-box}.teacher-mfa-qr-local canvas,.teacher-mfa-qr-local img{max-width:100%;height:auto;image-rendering:pixelated}
+.student-blocks,.student-request-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:12px}
+.student-blocks button,.student-management-section{background:#f5f8f2;border:1px solid #d6ded6;border-radius:14px;padding:16px;min-width:0}
+.student-blocks button{text-align:left}
+.student-blocks button[aria-current=true]{background:#e5f1d3;border-color:#587d43}
+.student-blocks small{display:block;font-weight:400;margin-top:4px}
+.student-management-section:empty{display:none}
+.student-management-section .card{overflow-wrap:anywhere}
 </style>
 <header><div><div class="brand"><span class="mark">◈</span>Quiz Studio</div><nav aria-label="Workspace"></nav></div></header>
 <main id="main"></main><dialog id="editor"></dialog>
@@ -1607,13 +1614,40 @@ function renderStudentProfile(panel, student, profile, teacherCapture = null) {
 
 let teacherSelectedStudent='';
 
+function studentManagementBlocks(active) {
+  const blocks = [
+    ['profiles', 'Student profiles', 'Search, edit details, verify IDs and see online status.', 'Student Management', 'student-directory'],
+    ['accounts', 'Student accounts', 'Create logins, reset passwords, suspend or reactivate accounts.', 'Student accounts', 'manage-students'],
+    ['performance', 'Exam performance', 'See scores by student and compare results across the roster.', 'Student accounts', 'student-performance'],
+    ['requests', 'Student requests', 'Review password resets, re-exams and paused exams.', 'Student accounts', 'student-requests'],
+  ];
+  return `<div class="student-blocks actions" role="group" aria-label="Student Management sections">${blocks.map(([id, title, description, destination, section]) =>
+    `<button type="button" aria-current="${id === active}" data-section="${section}" onclick="openStudentManagementSection('${destination}', '${section}')"><strong>${title}</strong><small>${description}</small></button>`
+  ).join('')}</div>`;
+}
+
+function openStudentManagementSection(destination, section) {
+  if (page !== destination) route(destination);
+  if (page !== destination) return;
+  const target = document.getElementById(section);
+  if (!target) return;
+  const blocks = main.querySelectorAll('.student-blocks button');
+  for (const block of blocks) block.setAttribute('aria-current', String(block.dataset.section === section));
+  target.focus();
+  target.scrollIntoView({block: 'start'});
+}
+
 function studentManagementView() {
   if (!teacher) return route('Overview');
   main.innerHTML = `<section class="card"><h1>Student Management</h1>
+    ${studentManagementBlocks('profiles')}
+    <section id="student-directory" class="student-management-section actions" tabindex="-1" aria-labelledby="student-directory-title">
+    <h2 id="student-directory-title">Student directory</h2>
     <p>Online indicates a student was active in Quiznexa within the last 2 minutes.</p>
     <label class="actions">Find a student <input id="profile-search" type="search" placeholder="Name or roll"></label>
     <div id="profile-directory" class="actions" aria-live="polite"></div>
-    <section id="profile-review" class="actions" aria-label="Student profile review" tabindex="-1"></section>
+    </section>
+    <section id="profile-review" class="student-management-section actions" aria-label="Student profile review" tabindex="-1"></section>
   </section>`;
   const panel = main.firstElementChild;
   const directory = panel.querySelector('#profile-directory');
@@ -1698,7 +1732,7 @@ function studentManagementView() {
         <section id="one-student-activity" class="actions"><p role="status">Loading exam and session history…</p></section>`;
       profileImages(review, profile);
       review.querySelector('#student-open-editor').onclick=()=>{void openEditor(email);};
-      review.querySelector('#student-open-account').onclick=()=>{teacherSelectedStudent=email;route('Teacher profile');};
+      review.querySelector('#student-open-account').onclick=()=>{teacherSelectedStudent=email;route('Student accounts');};
       review.querySelector('#teacher-capture-student').onclick=()=>{
         ++opening;
         renderStudentProfile(review,student,profile,{email,onDone:async()=>{await openProfile(email);await refresh();}});
@@ -1986,7 +2020,7 @@ function teacherMfaEnroll(panel) {
 
 function teacherSecurityView() {
   if(!teacher)return route('Overview');
-  main.innerHTML=`<section class="card"><h1>Teacher security</h1>
+  main.innerHTML=`<section class="card"><h1>Teacher Profile</h1>
     <form id="teacher-password-change" class="actions"><h2>Change teacher password</h2>
       <label>Current password <input type="password" name="current" autocomplete="current-password" required></label>
       <label>New password <input type="password" name="password" autocomplete="new-password" minlength="12" maxlength="72" required></label>
@@ -2047,8 +2081,10 @@ function teacherSecurityView() {
 function studentAccountsView() {
   if (!teacher) return route('Overview');
   main.innerHTML = `<section class="card">
-    <h1>Teacher profile</h1><h2 class="actions">Student accounts</h2>
-    <form id="manage-students" class="actions">
+    <h1>Student Management</h1>
+    ${studentManagementBlocks('accounts')}
+    <form id="manage-students" class="student-management-section actions" tabindex="-1" aria-labelledby="student-accounts-title">
+      <h2 id="student-accounts-title">Student accounts</h2>
       <label>Teacher admin key <input name="key" type="password" autocomplete="off" required></label>
       <label class="actions">Student ID <select name="student"></select></label>
       <section id="selected-student-details" class="actions" aria-label="Selected student details"></section>
@@ -2068,11 +2104,16 @@ function studentAccountsView() {
       <div id="student-download"></div>
     </form>
     <dialog id="student-action-confirm" aria-labelledby="student-action-title"><h2 id="student-action-title">Confirm account action</h2><p id="student-action-message"></p><form method="dialog" class="row actions"><button value="cancel" autofocus>Cancel</button><button class="primary" value="confirm">Confirm</button></form></dialog>
-    <section id="teacher-resume-requests" class="actions"><h2>Paused exams</h2><button type="button" id="refresh-paused-exams">Refresh paused exams</button><div id="paused-exam-list"></div></section>
-    <section id="teacher-retake-requests" class="actions"><h2>Re-exam requests</h2><button type="button" id="refresh-retakes">Refresh re-exam requests</button><div id="retake-request-list"></div></section>
-    <section id="teacher-reset-requests" class="actions"><h2>Password reset requests</h2><button type="button" id="refresh-reset-requests">Refresh requests</button><div id="reset-request-list"></div></section>
-    <section id="student-performance" class="actions" aria-label="Student exam performance"></section>
-    <section id="student-roster" class="actions" aria-label="Student roster"></section>
+    <section id="student-requests" class="actions" tabindex="-1" aria-labelledby="student-requests-title">
+    <h2 id="student-requests-title">Student requests</h2>
+    <div class="student-request-grid">
+    <section id="teacher-resume-requests" class="student-management-section"><h2>Paused exams</h2><button type="button" id="refresh-paused-exams">Refresh paused exams</button><div id="paused-exam-list"></div></section>
+    <section id="teacher-retake-requests" class="student-management-section"><h2>Re-exam requests</h2><button type="button" id="refresh-retakes">Refresh re-exam requests</button><div id="retake-request-list"></div></section>
+    <section id="teacher-reset-requests" class="student-management-section"><h2>Password reset requests</h2><button type="button" id="refresh-reset-requests">Refresh requests</button><div id="reset-request-list"></div></section>
+    </div>
+    </section>
+    <section id="student-performance" class="student-management-section actions" tabindex="-1" aria-label="Student exam performance"><h2>Exam performance</h2></section>
+    <section id="student-roster" class="student-management-section actions" aria-label="Student roster"></section>
   </section>`;
   const form = document.querySelector('#manage-students');
   const keyField = form.elements.namedItem('key');
@@ -2427,7 +2468,7 @@ function showExamSubmission(attempt) {
 }
 
 function route(next){if(session&&!confirm('Leave this unfinished quiz?'))return;clearInterval(timer);stopExamCamera();session=null;page=next;render()}
-function render(){if(hosted&&teacher&&teacherFactor&&tokenAal(authToken)!=='aal2')return teacherMfaChallengeView();syncProfilePresence();nav.innerHTML=(hosted?['Overview',...(teacher?['Question bank','Results','Teacher profile','Student Management','Security']:authToken?['My profile']:[]),authToken?'Sign out':'Sign in']:['Overview','Question bank','Results']).map(x=>`<button aria-current="${x===page}" onclick="this.textContent==='Sign out'?signOut():route(this.textContent)">${x}</button>`).join('');({'Overview':home,'Question bank':bank,'Results':historyView,'Sign in':signInView,'Password reset':studentPasswordResetView,'Import CSV':csvImportView,'Student accounts':studentAccountsView,'Teacher profile':studentAccountsView,'Student Management':studentManagementView,'Security':teacherSecurityView,'My profile':studentProfileView,'Setup':setup}[page]||home)()}
+function render(){if(hosted&&teacher&&teacherFactor&&tokenAal(authToken)!=='aal2')return teacherMfaChallengeView();syncProfilePresence();nav.innerHTML=(hosted?['Overview',...(teacher?['Question bank','Results','Teacher Profile','Student Management']:authToken?['My profile']:[]),authToken?'Sign out':'Sign in']:['Overview','Question bank','Results']).map(x=>`<button aria-current="${x===page||(x==='Teacher Profile'&&(page==='Teacher profile'||page==='Security'))||(x==='Student Management'&&page==='Student accounts')}" onclick="this.textContent==='Sign out'?signOut():route(this.textContent)">${x}</button>`).join('');({'Overview':home,'Question bank':bank,'Results':historyView,'Sign in':signInView,'Password reset':studentPasswordResetView,'Import CSV':csvImportView,'Student accounts':studentAccountsView,'Teacher Profile':teacherSecurityView,'Teacher profile':teacherSecurityView,'Student Management':studentManagementView,'Security':teacherSecurityView,'My profile':studentProfileView,'Setup':setup}[page]||home)()}
 function home(){if(hosted&&!teacher){main.innerHTML='<section class="hero"><h1>Quiznexa exams</h1><p>Sign in with your student ID to start a camera-monitored exam.</p><button class="primary" onclick="route(\'Setup\')">' + (authToken?'Start exam':'Sign in') + '</button></section>';return;}main.innerHTML=`<section class="hero"><h1>Practice dashboard</h1><p>Build a timed quiz from your question bank.</p><button class="primary" onclick="route('Setup')">Start a quiz →</button></section><div class="stats">${[[questions.length,'Questions'],[subjects().length,'Subjects'],[results.length,'Quizzes completed']].map(([v,k])=>`<div class="stat"><b>${v}</b>${k}</div>`).join('')}</div><div class="columns"><section class="card"><h2>Your subjects</h2>${subjects().map(s=>{const n=questions.filter(q=>q.subject===s).length;return `<div class="item"><div class="row spread"><b>${esc(s)}</b><small>${n} questions</small></div><div class="line"><i style="width:${100*n/questions.length}%"></i></div></div>`}).join('')||'Add a question to get started.'}</section><section class="card"><h2>Recent results</h2>${results.slice(0,3).map(r=>`<div class="item row spread"><b>${esc(r.subject)}</b><span class="tag">${r.score} / ${r.total}</span></div>`).join('')||'<p class="muted">Finish your first quiz to see your score here.</p>'}</section></div>`}
 function bank(){if(hosted&&!teacher)return route('Overview');main.innerHTML='<div class="row spread"><h1>Question bank</h1><button class="primary" onclick="edit()">Add question</button></div><div class="toolbar"><input id="search" aria-label="Search questions" placeholder="Search by question or subject"></div><div id="list"></div>';const search=document.querySelector('#search');search.oninput=()=>list(search.value);list('');if(hosted){const action=main.querySelector('button[onclick="edit()"]');action.hidden=!teacher;action.textContent='Import CSV';action.onclick=()=>route('Import CSV')}}
 function list(term){const matches=questions.filter(q=>(q.prompt+' '+q.subject).toLowerCase().includes(term.toLowerCase()));document.querySelector('#list').innerHTML=matches.map(q=>`<article class="card question"><small>${esc(q.subject)} · ${esc(q.difficulty)}</small><h3>${esc(q.prompt)}</h3>${hosted?'':`<div class="row actions"><button onclick="edit(${q.id})">Edit</button><button onclick="removeQuestion(${q.id})">Delete</button></div>`}</article>`).join('')||'No matching questions.'}
