@@ -896,11 +896,19 @@ async function sharperRearPhoto(video, preview, bounds) {
 
 function captureProfileCard() {
   const audio = openScannerAudio();
+  const shots = {};
+  const stages = [
+    {key:'card', title:'Whole ID card', instruction:'Fit all four card edges in the green frame.', aspect:0.65},
+    {key:'identity', title:'Name and Student ID', instruction:'Move the card closer. Fill this frame with the printed name and the Student ID beside the portrait.', aspect:1.65},
+    {key:'details', title:'DOB, address and phone', instruction:'Move the lower part of the card into the frame. Keep the DOB, address, phone and session lines visible.', aspect:1.78},
+  ];
+  let stageIndex=0;
+  let nextReadyAt=0;
   const modal = document.createElement('dialog');
   modal.className = 'id-scan-dialog';
   modal.setAttribute('aria-labelledby','profile-card-camera-title');
   modal.innerHTML = `<h2 id="profile-card-camera-title">Live ID card camera</h2>
-    <p>Fit all four edges inside the frame and hold still. A clear, steady card is captured automatically.</p>
+    <p id="card-scan-instruction"></p>
     <div class="college-card-frame"><video autoplay muted playsinline aria-label="Live college ID camera"></video><span aria-hidden="true"></span></div>
     <div class="row actions"><button type="button" class="primary" disabled>Capture ID card</button>
     <button type="button" data-switch-camera>Use back camera</button><button type="button" data-cancel>Cancel</button></div><p role="status">Starting camera…</p>`;
@@ -908,9 +916,12 @@ function captureProfileCard() {
   const video = modal.querySelector('video');
   const capture = modal.querySelector('button.primary');
   const guide = modal.querySelector('.college-card-frame span');
+  const guideTitle = modal.querySelector('#profile-card-camera-title');
+  const instruction = modal.querySelector('#card-scan-instruction');
   const cardBounds = (width,height) => {
-    const heightInFrame = Math.min(height * 0.92, width * 0.88 / 0.65);
-    const widthInFrame = heightInFrame * 0.65;
+    const aspect = stages[stageIndex].aspect;
+    const heightInFrame = Math.min(height * (stageIndex === 0 ? 0.92 : 0.70), width * 0.88 / aspect);
+    const widthInFrame = heightInFrame * aspect;
     return [(width-widthInFrame)/2, (height-heightInFrame)/2, widthInFrame, heightInFrame];
   };
   function positionGuide() {
@@ -925,8 +936,15 @@ function captureProfileCard() {
   }
   video.addEventListener('resize', positionGuide);
   const status = modal.querySelector('[role="status"]');
+  function showStage() {
+    const stage = stages[stageIndex];
+    guideTitle.textContent = (stageIndex+1) + ' of ' + stages.length + ' · ' + stage.title;
+    instruction.textContent = stage.instruction + ' Hold still for auto-capture.';
+    positionGuide();
+  }
+  showStage();
   return new Promise(resolve => {
-    let image, closed = false, timer, previousFrame, steadySince = 0, focusBeep = false, takingPhoto = false;
+    let closed = false, timer, previousFrame, steadySince = 0, focusBeep = false, takingPhoto = false;
     const sample = document.createElement('canvas');
     sample.width = 108;
     sample.height = 152;
@@ -936,7 +954,7 @@ function captureProfileCard() {
       clearInterval(timer);
       modal.remove();
       if (audio) setTimeout(()=>void audio.close().catch(()=>{}),200);
-      resolve(image || null);
+      resolve(stageIndex === stages.length ? shots : null);
     }, {once:true});
     modal.querySelector('[data-cancel]').onclick = () => modal.close();
     capture.onclick = async () => {
@@ -951,6 +969,7 @@ function captureProfileCard() {
         const preview=cardCanvas(video,...bounds);
         const frame=await sharperRearPhoto(video,preview,bounds);
         if (closed) return;
+        let image;
         for (const quality of [0.94,0.86,0.75,0.64,0.52]) {
           image=frame.toDataURL('image/jpeg',quality);
           if (image.length<=850000) break;
@@ -960,8 +979,17 @@ function captureProfileCard() {
           status.textContent='The capture is too large. Hold the card steady and try again.';
           return;
         }
+        shots[stages[stageIndex].key]=image;
         scannerSound(audio,true);
-        modal.close();
+        stageIndex++;
+        if (stageIndex === stages.length) {
+          modal.close();
+        } else {
+          nextReadyAt=performance.now()+1700;
+          previousFrame=null;
+          showStage();
+          setStatus('Move to the next area of the card.');
+        }
       } catch {
         if (!closed) status.textContent='Could not take the photo. Hold the card steady and try again.';
       } finally {
@@ -990,7 +1018,9 @@ function captureProfileCard() {
       const quality=cameraCardQuality(gray,sample.width,sample.height,previousFrame);
       previousFrame=gray;
       const now=performance.now();
-      if (quality.framed && quality.lit && quality.sharp && quality.steady) {
+      if (now<nextReadyAt) return;
+      const framed=stageIndex!==0 || quality.framed;
+      if (framed && quality.lit && quality.sharp && quality.steady) {
         if (!steadySince) steadySince=now;
         setStatus('Hold still. Capturing automatically…');
         if (!focusBeep && now-steadySince >= 340) {
@@ -1001,7 +1031,7 @@ function captureProfileCard() {
       } else {
         steadySince=0;
         focusBeep=false;
-        setStatus(!quality.lit ? 'Use even lighting and avoid glare.' : !quality.framed ?
+        setStatus(!quality.lit ? 'Use even lighting and avoid glare.' : !framed ?
           'Align all four card edges with the green frame.' : !quality.sharp ?
           'Move the card slightly farther away and hold still until the text is sharp.' : 'Hold the card still.');
       }
@@ -1012,7 +1042,7 @@ function captureProfileCard() {
     modal.showModal();
     attachIdCamera(modal,video,capture,status,1920,()=>{
       positionGuide();
-      status.textContent = 'Position the card so the portrait and text are both visible.';
+      status.textContent = stages[stageIndex].instruction;
       if (context) timer = setInterval(inspectFrame,170);
     },()=>{
       clearInterval(timer);
@@ -1169,7 +1199,7 @@ async function readPrintedStudentId(worker, image) {
   return best?.[1]>=2 && (!next || best[1]>next[1]) ? best[0] : '';
 }
 
-async function recognizeProfileCard(card, student) {
+async function recognizeProfileCard(card, student, closeups = {}) {
   const image = new Image();
   image.src = card;
   await image.decode();
@@ -1215,6 +1245,53 @@ async function recognizeProfileCard(card, student) {
       addressCrop.width = addressCrop.height = 0;
     }
     if (!scanned.cardId) scanned.cardId = await readPrintedStudentId(worker,image).catch(()=>'');
+
+    async function readCloseup(source) {
+      if (!source) return [];
+      const closeup = new Image();
+      closeup.src=source;
+      await closeup.decode();
+      const zoom = Math.min(2.6,2200/closeup.naturalWidth);
+      const enhanced=enhanceCardText(closeup,[0,0,closeup.naturalWidth,closeup.naturalHeight],zoom);
+      const reads=[];
+      try {
+        for(const mode of ['6','11']) {
+          await worker.setParameters({tessedit_pageseg_mode:mode,tessedit_char_whitelist:''});
+          const result=await worker.recognize(mode==='6'?enhanced:closeup);
+          reads.push(result.data.text);
+        }
+      } finally {
+        enhanced.width=enhanced.height=0;
+      }
+      return reads;
+    }
+    const identityReads=await readCloseup(closeups.identity).catch(()=>[]);
+    const lowerReads=await readCloseup(closeups.details).catch(()=>[]);
+    const identityFields=identityReads.map(value=>readCardFields(value,student));
+    const closeFields=lowerReads.map(value=>readCardFields(value,student));
+    for(const field of ['name','roll','cardId']){
+      const candidates=identityFields.map(value=>value[field]).filter(Boolean);
+      if(candidates.length&&new Set(candidates.map(idWords)).size===1)scanned[field]=candidates[0];
+    }
+    if (!scanned.cardId && identityReads.length===2) {
+      const closeIds=identityReads.map(value=>new Set(value.split(/\r?\n/).map(line=>line.trim())
+        .filter(line=>/^\d{7,15}$/.test(line)&&line!==student.makaut_roll)));
+      const agreed=[...closeIds[0]].filter(id=>closeIds[1].has(id));
+      if(agreed.length===1)scanned.cardId=agreed[0];
+    }
+    for(const field of ['dob','phone','stream','session','validThrough']){
+      const candidates=closeFields.map(value=>value[field]).filter(Boolean);
+      const versions=new Set(candidates.map(idWords));
+      if(versions.size>1)scanned[field]='';
+      else if(candidates.length===2||(!scanned[field]&&candidates.length===1))scanned[field]=candidates[0];
+    }
+    const closeAddresses=closeFields.map(value=>value.address).filter(value=>value.length>=10);
+    const [first,second]=closeAddresses;
+    if(first && second && (idWords(first).startsWith(idWords(second)) || idWords(second).startsWith(idWords(first)))) {
+      scanned.address=first.length>=second.length?first:second;
+    } else if(first && (!scanned.address || idWords(first).startsWith(idWords(scanned.address)))) {
+      scanned.address=first;
+    }
     scanned.department = scanned.stream;
     return scanned;
   } finally {
@@ -1278,7 +1355,7 @@ function renderStudentProfile(panel, student, profile) {
     <div class="profile-images"></div>
     ${editable ? `<form id="my-profile-form" class="actions">
       <h2>Scan your college ID card</h2>
-      <p>Capture the card with the live camera. Check the detected portrait and details before submitting.</p>
+      <p>Scan the whole card, then the name and ID, then the lower details up close. Review the fields before submitting.</p>
       <button type="button" id="scan-profile-card">Open live ID camera</button>
       <div id="scanned-card-details" class="actions"></div>
       <button type="button" id="manual-profile-portrait" hidden>Crop portrait manually</button>
@@ -1316,7 +1393,7 @@ function renderStudentProfile(panel, student, profile) {
     try {
       const capture = await captureProfileCard();
       if (!capture || !form.isConnected) return;
-      cardImage = capture;
+      cardImage = capture.card;
       profilePhoto = null;
       scanned = {};
       manual.hidden = true;
@@ -1324,7 +1401,7 @@ function renderStudentProfile(panel, student, profile) {
       status.textContent = 'Reading card details and cropping the portrait on this device…';
       profileImages(panel, {...profile, card_image:cardImage, profile_photo:null});
       const [textResult, portrait] = await Promise.allSettled([
-        recognizeProfileCard(cardImage, student), cropProfilePhoto(cardImage),
+        recognizeProfileCard(cardImage, student, capture), cropProfilePhoto(cardImage),
       ]);
       if (!form.isConnected) return;
       if (portrait.status === 'fulfilled') profilePhoto = portrait.value;
