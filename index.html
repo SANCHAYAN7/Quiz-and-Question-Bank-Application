@@ -2648,6 +2648,42 @@ function readIdOcrLibrary() {
 
 const idWords = value => value.normalize('NFKD').replace(/\p{M}/gu, '').toUpperCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 
+function rotateExamIdFrame(frame, turns) {
+  const rotated = document.createElement('canvas');
+  const sideways = turns % 2 === 1;
+  rotated.width = sideways ? frame.height : frame.width;
+  rotated.height = sideways ? frame.width : frame.height;
+  const context = rotated.getContext('2d');
+  context.translate(rotated.width / 2, rotated.height / 2);
+  context.rotate(turns * Math.PI / 2);
+  context.drawImage(frame, -frame.width / 2, -frame.height / 2);
+  return rotated;
+}
+
+async function readExamIdName(worker, frame, names, isClosed) {
+  const enhanced = enhanceCardText(frame, [0, 0, frame.width, frame.height], 1);
+  try {
+    for (const turns of [0, 3, 1, 2]) {
+      if (isClosed()) return;
+      const image = turns ? rotateExamIdFrame(enhanced, turns) : frame;
+      try {
+        const {data} = await worker.recognize(image);
+        if (isClosed()) return;
+        const match = matchIdCardName(data.text, names);
+        if (match) return match;
+      } finally {
+        if (turns) image.width = image.height = 0;
+      }
+    }
+    if (!isClosed()) {
+      const {data} = await worker.recognize(enhanced);
+      if (!isClosed()) return matchIdCardName(data.text, names);
+    }
+  } finally {
+    enhanced.width = enhanced.height = 0;
+  }
+}
+
 async function verifyLiveExamId(form, attemptId) {
   const notice = form.querySelector('#camera-status');
   let names;
@@ -2688,7 +2724,7 @@ async function verifyLiveExamId(form, attemptId) {
       scanning = true;
       switchButton.disabled = true;
       start.disabled = true;
-      status.textContent = 'Reading the name on your card…';
+      status.textContent = 'Reading the name and checking card orientation…';
       const frame = document.createElement('canvas');
       frame.width = video.videoWidth;
       frame.height = video.videoHeight;
@@ -2704,11 +2740,10 @@ async function verifyLiveExamId(form, attemptId) {
           }
           worker = nextWorker;
         }
-        const {data} = await worker.recognize(frame);
+        const match = await readExamIdName(worker, frame, names, () => closed);
         if (closed) return;
-        const match = matchIdCardName(data.text, names);
         if (!match) {
-          status.textContent = 'The name could not be matched. Improve the lighting, move the card closer, and scan again.';
+          status.textContent = 'Could not match your name. Keep your full name in view, reduce glare, and scan again.';
           return;
         }
         await examAction('exam-id-check', {attemptId, name: match});
