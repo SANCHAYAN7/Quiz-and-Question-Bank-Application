@@ -543,8 +543,9 @@ async function startExamCamera(form) {
     video.srcObject = stream;
     await video.play();
     examCamera = {stream, video, model, awaySince: null, attentionWarnings: 0, lastFrame: -1};
-    if (!teacher) void startExamMicrophone(examCamera);
-    return true;
+    const camera = examCamera;
+    if (!teacher) await startExamMicrophone(camera);
+    return form.isConnected && examCamera === camera;
   } catch {
     stream?.getTracks().forEach(track => track.stop());
     video?.remove();
@@ -557,6 +558,7 @@ async function startExamCamera(form) {
 
 function checkExamCamera() {
   if (!examCamera || !session || session.paused) return;
+  if (enforceExamWindow()) return;
   const {video, stream, model} = examCamera;
   if (!stream.getVideoTracks().some(track => track.readyState === 'live')) {
     pauseExam('Camera disconnected. The teacher can resume once the camera is available.');
@@ -921,6 +923,10 @@ function pauseExam(reason) {
         await examCamera.video.play();
       }
       if(session!==pausedSession||!examCamera)return;
+      if (!teacher && (document.hidden || !document.hasFocus())) {
+        status.textContent = 'Close other windows and return focus to the exam before resuming.';
+        return;
+      }
       const approval=teacher?{approved:true}:await examAction('check-exam-resume',{attemptId:pausedSession.attemptId});
       if(session!==pausedSession||!examCamera)return;
       if(!approval.approved){status.textContent='Waiting for your teacher to approve.';return;}
@@ -937,9 +943,21 @@ function pauseExam(reason) {
   };
 }
 
-document.addEventListener('visibilitychange', () => {
-  if (document.hidden) pauseExam('The exam tab was left.');
-});
+function enforceExamWindow() {
+  if (!hosted || teacher || !examCamera || !session || session.paused) return false;
+  if (document.hidden) {
+    pauseExam('The exam tab is no longer visible.');
+    return true;
+  }
+  if (!document.hasFocus()) {
+    pauseExam('The exam window lost focus. Close any pop-up or other window before requesting to resume.');
+    return true;
+  }
+  return false;
+}
+
+document.addEventListener('visibilitychange', enforceExamWindow);
+window.addEventListener('blur', enforceExamWindow);
 for (const eventName of ['copy', 'cut', 'paste', 'drop']) {
   document.addEventListener(eventName, event => {
     if (hosted && !teacher) event.preventDefault();
@@ -3328,6 +3346,7 @@ let readinessToken = null;
 function examReadinessChecks() {
   return [
     ['Secure connection', window.isSecureContext === true],
+    ['Exam tab visible and in focus', !document.hidden && document.hasFocus()],
     ['Camera and microphone access support', typeof navigator.mediaDevices?.getUserMedia === 'function'],
     ['Camera frame processing', Boolean(document.createElement('canvas').getContext('2d'))],
     ['Microphone processing', typeof (window.AudioContext || window.webkitAudioContext) === 'function'],
@@ -3345,7 +3364,7 @@ function examReadinessView(next = 'My profile') {
     <p>${ready ? 'This browser supports the tools required for the exam.' : 'Resolve the checks below before opening an exam.'}</p>
     <ul>${checks.map(([label,passed]) => `<li>${esc(label)} <strong>${passed ? 'Passed' : 'Unavailable'}</strong></li>`).join('')}</ul>
     <p>Camera and microphone permissions are requested when you start an exam.</p>
-    <p>Switch off browser extensions before the exam. Quiznexa cannot verify which extensions are installed or enabled in this browser.</p>
+    <p>Close other windows and switch off extensions before the exam. Losing focus locks the exam until your teacher approves a resume. Quiznexa cannot see extensions or pop-ups that leave this tab focused.</p>
     <div class="row actions"><button type="button" data-check-again>Check again</button>
     <button type="button" class="primary" data-check-continue>Continue to profile</button></div></section>`;
   main.querySelector('[data-check-again]').onclick = () => examReadinessView(next);
