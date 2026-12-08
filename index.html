@@ -114,8 +114,18 @@ body:has(#exam-message-panel) main{padding-bottom:105px}
 .exam-message-list{max-height:36vh;overflow:auto;overflow-wrap:anywhere}
 .exam-alert-photo{display:block;max-width:100%;max-height:50vh;object-fit:contain}
 #exam-attention-warning{max-width:720px;margin:16px auto 0;padding:12px 16px;border:1px solid #b77a28;border-radius:10px;background:#fff2ce;color:#603300;font-weight:650}
+.header-account{display:inline-flex;align-items:center;gap:10px;min-width:0;padding:4px 8px;color:#fff;background:#203358;border-color:#42557d;text-align:left}
+.header-account:hover,.header-account[aria-current=true]{background:#2c4473;border-color:#8ca5fa}
+.header-account[hidden]{display:none}
+.header-account-copy{display:grid;min-width:0;line-height:1.3}
+.header-account-copy strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.header-account-copy small{color:#d3def2}
+.header-avatar{position:relative;display:grid;place-items:center;width:36px;height:36px;flex:none;border-radius:50%;background:#526dff;color:#fff}
+.header-avatar img{display:block;width:100%;height:100%;border-radius:inherit;object-fit:cover}
+.header-avatar .photo-check{position:absolute;bottom:-2px;right:-2px;display:grid;place-items:center;width:17px;height:17px;border:1px solid white;border-radius:50%;background:#13734c;color:white;font-size:11px}
+@media(max-width:850px){header>div nav{order:3;width:100%}.header-account-copy{max-width:40vw}}
 </style>
-<header><div><div class="brand"><span class="quiznexa-logo" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" width="40" height="40" viewBox="0 0 40 40"><defs><linearGradient id="g" x2="1" y2="1" gradientUnits="objectBoundingBox"><stop stop-color="#526dff"/><stop offset="1" stop-color="#2839b5"/></linearGradient></defs><rect width="40" height="40" rx="11" fill="url(#g)"/><circle cx="18.5" cy="18.5" r="9" fill="none" stroke="white" stroke-width="3.5"/><path d="m22 22 8 8" stroke="#b8f5dd" stroke-width="3.5" stroke-linecap="round"/></svg></span>Quiznexa</div><nav aria-label="Workspace"></nav></div></header>
+<header><div><div class="brand"><span class="quiznexa-logo" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" width="40" height="40" viewBox="0 0 40 40"><defs><linearGradient id="g" x2="1" y2="1" gradientUnits="objectBoundingBox"><stop stop-color="#526dff"/><stop offset="1" stop-color="#2839b5"/></linearGradient></defs><rect width="40" height="40" rx="11" fill="url(#g)"/><circle cx="18.5" cy="18.5" r="9" fill="none" stroke="white" stroke-width="3.5"/><path d="m22 22 8 8" stroke="#b8f5dd" stroke-width="3.5" stroke-linecap="round"/></svg></span>Quiznexa</div><nav aria-label="Workspace"></nav><button type="button" id="header-account" class="header-account" hidden></button></div></header>
 <main id="main"></main><dialog id="editor"></dialog>
 <svg id="student-watermark" aria-hidden="true" focusable="false" hidden>
   <defs>
@@ -310,6 +320,7 @@ async function signOut() {
     authToken = null;
     teacher = false;
     setStudentWatermark();
+    syncHeaderAccount();
     sessionStorage.removeItem('quiznexa-session');
     results = [];
     route('Overview');
@@ -1072,7 +1083,12 @@ function setupStudentPhoto(panel, email = null) {
     try {
       const photo = await encodeStudentPhoto(file.files[0]);
       if (!section.isConnected) return;
-      show(await request('upload',{p_photo:photo}));
+      const record = await request('upload',{p_photo:photo});
+      show(record);
+      if (!email && headerStudent?.token === authToken && headerStudent) {
+        headerStudent.photo = record;
+        paintHeaderAccount();
+      }
       file.value = '';
       status.textContent = 'Photo submitted for approval.';
     } catch (error) {
@@ -3000,7 +3016,75 @@ function showExamSubmission(attempt) {
 }
 
 function route(next){if(session&&!confirm('Leave this unfinished quiz?'))return;clearInterval(timer);stopExamCamera();session=null;page=next;render()}
-function render(){if(hosted&&teacher&&teacherFactor&&tokenAal(authToken)!=='aal2')return teacherMfaChallengeView();syncProfilePresence();nav.innerHTML=(hosted?['Overview',...(teacher?['Question bank','Results','Teacher Profile','Student Management','Notifications']:authToken?['My profile']:[]),authToken?'Sign out':'Sign in']:['Overview','Question bank','Results']).map(x=>`<button aria-current="${x===page||(x==='Teacher Profile'&&(page==='Teacher profile'||page==='Security'))||(x==='Student Management'&&['Student accounts','Exam performance','Student requests'].includes(page))}" onclick="this.textContent==='Sign out'?signOut():route(this.textContent)">${x}</button>`).join('');({'Overview':home,'Question bank':bank,'Results':historyView,'Notifications':teacherNotificationsView,'Sign in':signInView,'Password reset':studentPasswordResetView,'Import CSV':csvImportView,'Student accounts':studentAccountsView,'Exam performance':()=>studentAccountsView('performance'),'Student requests':()=>studentAccountsView('requests'),'Teacher Profile':teacherSecurityView,'Teacher profile':teacherSecurityView,'Student Management':studentManagementView,'Security':teacherSecurityView,'My profile':studentProfileView,'Setup':setup}[page]||home)()}
+const accountButton = document.getElementById('header-account');
+const accountGlyph = '<svg viewBox="0 0 24 24" width="21" height="21" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="8" r="3.3"/><path d="M5 20v-1.2a7 7 0 0 1 14 0V20" stroke-linecap="round"/></svg>';
+let headerStudent;
+
+function paintHeaderAccount() {
+  accountButton.hidden = !hosted || !authToken || (teacher && teacherFactor && tokenAal(authToken) !== 'aal2');
+  if (accountButton.hidden) {
+    accountButton.replaceChildren();
+    return;
+  }
+  const destination = teacher ? 'Teacher Profile' : 'My profile';
+  accountButton.setAttribute('aria-label', teacher ? 'Teacher profile and security settings' : 'Open my student profile');
+  accountButton.setAttribute('aria-current', String(teacher ?
+    ['Teacher Profile','Teacher profile','Security'].includes(page) : page === destination));
+  accountButton.onclick = () => route(destination);
+  const avatar = document.createElement('span');
+  avatar.className = 'header-avatar';
+  avatar.innerHTML = accountGlyph;
+  const student = !teacher && headerStudent?.token === authToken ? headerStudent : null;
+  const source = safeProfileImage(student?.photo?.photo);
+  if (source) {
+    const image = document.createElement('img');
+    image.alt = '';
+    image.src = source;
+    avatar.replaceChildren(image);
+    if (student.photo.approved) {
+      const badge = document.createElement('span');
+      badge.className = 'photo-check';
+      badge.textContent = '✓';
+      badge.setAttribute('aria-hidden','true');
+      avatar.append(badge);
+    }
+  }
+  accountButton.replaceChildren(avatar);
+  if (!teacher) {
+    const copy = document.createElement('span');
+    copy.className = 'header-account-copy';
+    const name = document.createElement('strong');
+    name.textContent = student?.identity?.full_name || 'My profile';
+    copy.append(name);
+    const roll = student?.identity?.class_roll;
+    if (roll) {
+      const detail = document.createElement('small');
+      detail.textContent = 'Roll ' + roll;
+      copy.append(detail);
+    }
+    accountButton.append(copy);
+  }
+}
+
+function syncHeaderAccount() {
+  if (!authToken || teacher || !hosted) headerStudent = null;
+  paintHeaderAccount();
+  if (!authToken || teacher || !hosted || headerStudent?.token === authToken) return;
+  const entry = {token:authToken};
+  headerStudent = entry;
+  void examAction('profile',{}).then(({student}) => {
+    if (headerStudent !== entry || authToken !== entry.token || teacher) return;
+    entry.identity = student;
+    paintHeaderAccount();
+  }).catch(() => {});
+  void supabase('/rest/v1/rpc/quiz_profile_photo',{method:'POST',body:'{"p_action":"read"}'}).then(photo => {
+    if (headerStudent !== entry || authToken !== entry.token || teacher || entry.photo) return;
+    entry.photo = photo;
+    paintHeaderAccount();
+  }).catch(() => {});
+}
+
+function render(){syncHeaderAccount();if(hosted&&teacher&&teacherFactor&&tokenAal(authToken)!=='aal2')return teacherMfaChallengeView();syncProfilePresence();nav.innerHTML=(hosted?['Overview',...(teacher?['Question bank','Results','Student Management','Notifications']:[]),authToken?'Sign out':'Sign in']:['Overview','Question bank','Results']).map(x=>`<button aria-current="${x===page||(x==='Teacher Profile'&&(page==='Teacher profile'||page==='Security'))||(x==='Student Management'&&['Student accounts','Exam performance','Student requests'].includes(page))}" onclick="this.textContent==='Sign out'?signOut():route(this.textContent)">${x}</button>`).join('');({'Overview':home,'Question bank':bank,'Results':historyView,'Notifications':teacherNotificationsView,'Sign in':signInView,'Password reset':studentPasswordResetView,'Import CSV':csvImportView,'Student accounts':studentAccountsView,'Exam performance':()=>studentAccountsView('performance'),'Student requests':()=>studentAccountsView('requests'),'Teacher Profile':teacherSecurityView,'Teacher profile':teacherSecurityView,'Student Management':studentManagementView,'Security':teacherSecurityView,'My profile':studentProfileView,'Setup':setup}[page]||home)()}
 function home(){if(hosted&&!teacher){main.innerHTML='<section class="hero"><h1>Quiznexa exams</h1><p>Sign in with your student ID to start a camera-monitored exam.</p><button class="primary" onclick="route(\'Setup\')">' + (authToken?'Start exam':'Sign in') + '</button></section>';return;}main.innerHTML=`<section class="hero"><h1>Practice dashboard</h1><p>Build a timed quiz from your question bank.</p><button class="primary" onclick="route('Setup')">Start a quiz →</button></section><div class="stats">${[[questions.length,'Questions'],[subjects().length,'Subjects'],[results.length,'Quizzes completed']].map(([v,k])=>`<div class="stat"><b>${v}</b>${k}</div>`).join('')}</div><div class="columns"><section class="card"><h2>Your subjects</h2>${subjects().map(s=>{const n=questions.filter(q=>q.subject===s).length;return `<div class="item"><div class="row spread"><b>${esc(s)}</b><small>${n} questions</small></div><div class="line"><i style="width:${100*n/questions.length}%"></i></div></div>`}).join('')||'Add a question to get started.'}</section><section class="card"><h2>Recent results</h2>${results.slice(0,3).map(r=>`<div class="item row spread"><b>${esc(r.subject)}</b><span class="tag">${r.score} / ${r.total}</span></div>`).join('')||'<p class="muted">Finish your first quiz to see your score here.</p>'}</section></div>`}
 function bank(){if(hosted&&!teacher)return route('Overview');main.innerHTML='<div class="row spread"><h1>Question bank</h1><button class="primary" onclick="edit()">Add question</button></div><div class="toolbar"><input id="search" aria-label="Search questions" placeholder="Search by question or subject"></div><div id="list"></div>';const search=document.querySelector('#search');search.oninput=()=>list(search.value);list('');if(hosted){const action=main.querySelector('button[onclick="edit()"]');action.hidden=!teacher;action.textContent='Import CSV';action.onclick=()=>route('Import CSV')}}
 function list(term){const matches=questions.filter(q=>(q.prompt+' '+q.subject).toLowerCase().includes(term.toLowerCase()));document.querySelector('#list').innerHTML=matches.map(q=>`<article class="card question"><small>${esc(q.subject)} · ${esc(q.difficulty)}</small><h3>${esc(q.prompt)}</h3>${hosted?'':`<div class="row actions"><button onclick="edit(${q.id})">Edit</button><button onclick="removeQuestion(${q.id})">Delete</button></div>`}</article>`).join('')||'No matching questions.'}
