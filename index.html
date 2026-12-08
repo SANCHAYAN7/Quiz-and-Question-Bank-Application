@@ -4,6 +4,7 @@
 .presence-online{color:#15803d;font-weight:700}.profile-details,.profile-form-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr));gap:12px;margin-block:16px}.profile-details dt{color:#475569;font-size:.85rem}.profile-details dd{margin:2px 0 0;overflow-wrap:anywhere}.profile-images{display:flex;flex-wrap:wrap;gap:16px;margin-block:12px}.profile-images figure{margin:0;max-width:100%}.profile-images img{display:block;max-width:min(100%,420px);max-height:340px;object-fit:contain;border-radius:8px}.profile-images figcaption{margin-top:4px}#profile-review:empty,.profile-images:empty{display:none}
 .id-scan-dialog{max-width:min(620px,94vw);border:0;border-radius:14px;padding:22px}.id-scan-dialog video{display:block;width:100%;max-height:52vh;background:#111;border-radius:8px;margin-top:12px}
 .college-card-frame{position:relative}.college-card-frame span{position:absolute;border:3px solid #4ade80;box-sizing:border-box;border-radius:10px;pointer-events:none}
+.camera-options[hidden],.camera-options [hidden]{display:none}.camera-options label{display:flex;align-items:center;gap:8px}.camera-options input[type=range]{width:120px}
 </style>
 <header><div><div class="brand"><span class="mark">◈</span>Quiz Studio</div><nav aria-label="Workspace"></nav></div></header>
 <main id="main"></main><dialog id="editor"></dialog>
@@ -647,28 +648,116 @@ function attachIdCamera(modal, video, capture, status, width, onReady, onStop=()
   let stream;
   let closed = false;
   let switching = false;
+  let track;
+  let settings = {};
+  let capabilities = {};
+  let tuning = false;
+  const options = document.createElement('div');
+  options.className = 'row actions camera-options';
+  options.hidden = true;
+  options.innerHTML = '<label>Zoom <input type="range" data-camera-zoom aria-label="Camera zoom"></label><button type="button" data-camera-torch aria-pressed="false">Turn on light</button>';
+  status.before(options);
+  const zoom = options.querySelector('[data-camera-zoom]');
+  const torch = options.querySelector('[data-camera-torch]');
   const stop = () => {
     onStop();
     stream?.getTracks().forEach(track => track.stop());
     stream = undefined;
+    track = undefined;
+    settings = {};
+    capabilities = {};
+    options.hidden = true;
     video.srcObject = null;
   };
   function label() {
     toggle.textContent = activeFacing === 'environment' ? 'Use front camera' : 'Use back camera';
   }
+  function clampCameraZoom(value, range) {
+    const bounded = Math.min(range.max,Math.max(range.min,value));
+    const step=Number.isFinite(range.step) && range.step>0 ? range.step : 0.05;
+    return Math.min(range.max,Math.max(range.min,Math.round((bounded-range.min)/step)*step+range.min));
+  }
+  async function tune(change) {
+    if (!track || tuning || switching || closed) return;
+    const cameraTrack = track;
+    const buttonWasDisabled = capture.disabled;
+    if (buttonWasDisabled) return;
+    tuning=true;
+    capture.disabled=true;
+    toggle.disabled=true;
+    onStop();
+    try {
+      await cameraTrack.applyConstraints({advanced:[{...settings,...change}]});
+      if (cameraTrack !== track || closed) return;
+      settings={...settings,...change};
+      const actual=track.getSettings?.() || {};
+      if (Number.isFinite(actual.zoom) && !zoom.parentElement.hidden) zoom.value=actual.zoom;
+      if (typeof settings.torch === 'boolean') {
+        const enabled=actual.torch ?? settings.torch;
+        torch.textContent=enabled?'Turn off light':'Turn on light';
+        torch.setAttribute('aria-pressed',String(enabled));
+      }
+    } catch {
+      if (!closed) status.textContent='This camera could not apply that setting.';
+    } finally {
+      tuning=false;
+      if (!closed && cameraTrack===track) {
+        capture.disabled=false;
+        toggle.disabled=false;
+        onReady();
+      }
+    }
+  }
+  zoom.onchange=()=>{void tune({zoom:Number(zoom.value)});};
+  torch.onclick=()=>{void tune({torch:torch.getAttribute('aria-pressed')!=='true'});};
+  video.onclick=event=>{
+    if (activeFacing!=='environment' || !capabilities.focusMode?.includes('continuous')) return;
+    const rect=video.getBoundingClientRect();
+    const fit=Math.min(rect.width/video.videoWidth,rect.height/video.videoHeight);
+    const w=video.videoWidth*fit,h=video.videoHeight*fit;
+    if (!w||!h) return;
+    const x=(event.clientX-rect.left-(rect.width-w)/2)/w;
+    const y=(event.clientY-rect.top-(rect.height-h)/2)/h;
+    if (x<0||x>1||y<0||y>1) return;
+    void tune({focusMode:'continuous',pointsOfInterest:[{x,y}]});
+  };
   async function requestCamera(facing, exact) {
     const camera = await navigator.mediaDevices.getUserMedia({
-      video:{facingMode:exact ? {exact:facing} : {ideal:facing}, width:{ideal:width}}, audio:false,
+      video:{facingMode:exact ? {exact:facing} : {ideal:facing}, width:{ideal:width}, height:{ideal:1080}, frameRate:{ideal:24}}, audio:false,
     });
     if (closed) {
       camera.getTracks().forEach(track => track.stop());
       return false;
     }
     stream = camera;
-    const track = stream.getVideoTracks()[0];
-    if (track?.getCapabilities?.()?.focusMode?.includes('continuous')) {
-      await track.applyConstraints({advanced:[{focusMode:'continuous'}]}).catch(()=>{});
+    track = stream.getVideoTracks()[0];
+    capabilities = track?.getCapabilities?.() || {};
+    activeFacing = track?.getSettings?.().facingMode || facing;
+    if (capabilities.focusMode?.includes('continuous')) {
+      try {
+        await track.applyConstraints({advanced:[{focusMode:'continuous'}]});
+        settings.focusMode='continuous';
+      } catch {}
     }
+    const zoomRange=capabilities.zoom;
+    const rear=activeFacing==='environment';
+    const canZoom=rear&&Number.isFinite(zoomRange?.min)&&Number.isFinite(zoomRange?.max)&&zoomRange.max>zoomRange.min;
+    if (canZoom) {
+      const desired=clampCameraZoom(1.2,zoomRange);
+      try {
+        await track.applyConstraints({advanced:[{...settings,zoom:desired}]});
+        settings.zoom=track.getSettings?.().zoom ?? desired;
+      } catch {}
+      zoom.min=zoomRange.min;
+      zoom.max=Math.max(zoomRange.min,Math.min(zoomRange.max,2));
+      zoom.step=zoomRange.step>0 ? zoomRange.step : 0.05;
+      zoom.value=settings.zoom ?? zoomRange.min;
+    }
+    zoom.parentElement.hidden=!canZoom;
+    torch.hidden=!(rear && capabilities.torch);
+    torch.textContent='Turn on light';
+    torch.setAttribute('aria-pressed','false');
+    options.hidden=zoom.parentElement.hidden && torch.hidden;
     if (closed) return false;
     video.muted = true;
     video.srcObject = stream;
@@ -682,7 +771,7 @@ function attachIdCamera(modal, video, capture, status, width, onReady, onStop=()
     return true;
   }
   async function open(facing, exact, restore) {
-    if (switching || closed) return;
+    if (switching || tuning || closed) return;
     switching = true;
     toggle.disabled = true;
     capture.disabled = true;
@@ -766,7 +855,7 @@ function captureProfileCard() {
       if (!video.videoWidth) return;
       const frame = document.createElement('canvas');
       const [x,y,width,height] = cardBounds(video.videoWidth,video.videoHeight);
-      const scale = Math.min(1,1500 / height);
+      const scale = Math.min(1,1800 / height);
       frame.width = Math.round(width * scale);
       frame.height = Math.round(height * scale);
       frame.getContext('2d').drawImage(video,x,y,width,height,0,0,frame.width,frame.height);
@@ -808,14 +897,14 @@ function captureProfileCard() {
         steadySince=0;
         setStatus(!quality.lit ? 'Use even lighting and avoid glare.' : !quality.framed ?
           'Align all four card edges with the green frame.' : !quality.sharp ?
-          'Move the card slowly until the text comes into focus.' : 'Hold the card still.');
+          'Move the card slightly farther away and hold still until the text is sharp.' : 'Hold the card still.');
       }
     }
     function setStatus(message) {
       if (status.textContent !== message) status.textContent=message;
     }
     modal.showModal();
-    attachIdCamera(modal,video,capture,status,1600,()=>{
+    attachIdCamera(modal,video,capture,status,1920,()=>{
       positionGuide();
       status.textContent = 'Position the card so the portrait and text are both visible.';
       if (context) timer = setInterval(inspectFrame,170);
@@ -1882,7 +1971,7 @@ async function verifyLiveExamId(form, attemptId) {
       }
     };
     modal.showModal();
-    const switchButton=attachIdCamera(modal,video,start,status,1280,()=>{
+    const switchButton=attachIdCamera(modal,video,start,status,1920,()=>{
       status.textContent = 'Position your college ID in the camera and scan when ready.';
     });
   });
