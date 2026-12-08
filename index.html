@@ -1805,7 +1805,7 @@ function studentManagementView() {
     log.sort((a,b)=>Date.parse(b.at)-Date.parse(a.at));
     const timeline=log.length?`<div class="tablewrap"><table><thead><tr><th>Activity</th><th>Date and time (IST)</th></tr></thead><tbody>${log.map(event=>`<tr><td>${esc(event.name)}</td><td>${esc(when(event.at))}</td></tr>`).join('')}</tbody></table></div>`:'<p>No recorded session activity.</p>';
     container.innerHTML='<h3>Individual score graph</h3>'+graph+'<h3>Exam attempts</h3>'+attempts+
-      '<h3>Session log</h3>'+timeline;
+      '<h3>Activity timeline</h3>'+timeline;
   }
 
   async function openProfile(email) {
@@ -1823,7 +1823,10 @@ function studentManagementView() {
           <label>Note if changes are needed <textarea name="note" maxlength="400"></textarea></label>
           <div class="row actions"><button class="primary" value="approved">Approve profile</button>
           <button value="changes_requested">Request changes</button></div><p role="status"></p></form>` : ''}
-        <section id="one-student-activity" class="actions"><p role="status">Loading exam and session history…</p></section>`;
+        <section class="student-management-section actions" aria-labelledby="student-activity-title">
+          <div class="row spread"><h2 id="student-activity-title">Activity log</h2><button type="button" id="refresh-student-activity">Refresh activity</button></div>
+          <div id="one-student-activity" aria-live="polite"></div>
+        </section>`;
       profileImages(review, profile);
       review.querySelector('#student-open-editor').onclick=()=>{void openEditor(email);};
       review.querySelector('#student-open-account').onclick=()=>{teacherSelectedStudent=email;route('Student accounts');};
@@ -1832,9 +1835,20 @@ function studentManagementView() {
         renderStudentProfile(review,student,profile,{email,onDone:async()=>{await openProfile(email);await refresh();}});
       };
       const activity=review.querySelector('#one-student-activity');
-      void examAction('teacher-activity',{email}).then(data=>{
-        if(activity.isConnected&&generation===opening)studentActivityView(activity,data.exams,data.events);
-      }).catch(error=>{if(activity.isConnected)activity.textContent=error.message;});
+      const refreshActivity=review.querySelector('#refresh-student-activity');
+      refreshActivity.onclick=async()=>{
+        refreshActivity.disabled=true;
+        activity.textContent='Loading activity…';
+        try {
+          const data=await examAction('teacher-activity',{email});
+          if(activity.isConnected&&generation===opening)studentActivityView(activity,data.exams,data.events);
+        } catch(error) {
+          if(activity.isConnected)activity.textContent=error.message;
+        } finally {
+          refreshActivity.disabled=false;
+        }
+      };
+      void refreshActivity.onclick();
       review.focus();
       const form = review.querySelector('form');
       if (!form) return;
