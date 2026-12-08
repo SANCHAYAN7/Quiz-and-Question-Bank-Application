@@ -2,6 +2,7 @@
 <style>
 *{box-sizing:border-box}body{margin:0;background:#eef1ed;color:#192e2b;font:16px/1.5 "Segoe UI",Arial,sans-serif}header{background:#172f2c;color:white}header>div,main{max-width:1100px;margin:auto;padding:0 28px}header>div{min-height:72px;display:flex;align-items:center;justify-content:space-between;gap:15px}.brand{font: bold 23px Georgia,serif}.mark{color:#ddf49e;margin-right:9px}nav{display:flex;gap:5px}button,.button{cursor:pointer;font:inherit;font-weight:600;border:1px solid #c4d0c9;background:white;color:#183a32;border-radius:10px;padding:9px 16px;text-decoration:none}nav button{border:0;color:#dbe8df;background:none}nav button[aria-current=true]{background:#345048;color:white}button:hover,.button:hover{filter:brightness(.93)}:focus-visible{outline:3px solid #dc8b2e;outline-offset:3px}main{padding-top:36px;padding-bottom:48px}.hero{background:#24483d;color:white;border-radius:24px;padding:36px 40px;position:relative;overflow:hidden;isolation:isolate}.hero:after{content:"";position:absolute;inset:0 -12% 0 46%;background:repeating-radial-gradient(ellipse at 90% 110%,transparent 0 17px,#9dc58d55 18px 19px,transparent 20px 31px);z-index:-1;transform:skewX(-16deg)}h1,h2,h3,p{margin:0}h1,h2{font-family:Georgia,serif;font-weight:500;line-height:1.12}h1{font-size:clamp(36px,5vw,58px);letter-spacing:-1.8px}h2{font-size:29px;margin-bottom:16px}.hero p{margin:10px 0 23px;color:#e2ecdc}.primary{background:#daeeb1;border-color:#daeeb1}.row,.toolbar{display:flex;align-items:center;gap:12px;flex-wrap:wrap}.spread{justify-content:space-between}.stats,.columns{display:grid;gap:16px;margin:20px 0}.stats{grid-template-columns:repeat(3,1fr)}.columns{grid-template-columns:1.35fr 1fr}.card,.stat{background:#fff;border:1px solid #d6ded6;border-radius:18px;padding:24px}.stat b{display:block;font:36px Georgia,serif;color:#284d3f}.muted,small{color:#51665e}.item{padding:13px 0;border-bottom:1px solid #e1e7df}.item:last-child{border:0}.tag{display:inline-block;background:#e8efdf;border-radius:20px;padding:3px 10px;font-size:13px;font-weight:600}.line{height:6px;background:#e4eadf;border-radius:6px;overflow:hidden;margin:10px 0}.line i{display:block;height:100%;background:#668b50}.toolbar{margin:18px 0}input,select,textarea{font:inherit;color:inherit;background:#fff;border:1px solid #bbc9bf;border-radius:8px;padding:10px;width:100%}label{display:block;font-weight:600;margin:13px 0 4px}.toolbar input{max-width:390px}.question{margin-top:14px}.narrow{max-width:720px;margin:20px auto}.option{display:block;text-align:left;width:100%;margin:10px 0;padding:14px}.option[aria-pressed=true]{background:#e5f1d3;border-color:#587d43}.option b{display:inline-block;width:32px}.actions{margin-top:20px}.err{color:#963512}.clock{font-variant-numeric:tabular-nums}.chart{height:105px;display:flex;align-items:flex-end;gap:10px;margin:20px 0}.bar{background:#638656;width:44px;text-align:center;border-radius:5px 5px 0 0;position:relative}.bar small{position:absolute;bottom:100%;left:2px}.tablewrap{overflow:auto}table{width:100%;border-collapse:collapse;text-align:left}th,td{padding:12px;border-bottom:1px solid #dae2d8}dialog{border:1px solid #c0cdbf;border-radius:18px;padding:24px;width:min(540px,94vw);max-height:90vh;color:inherit}dialog::backdrop{background:#122c2580}@media(max-width:680px){header>div{flex-wrap:wrap;padding:12px 16px}main{padding:20px 14px}.columns{grid-template-columns:1fr}.stats{gap:6px}.stat{padding:12px}.stat b{font-size:27px}.hero,.card{padding:20px}nav button{padding:6px 9px}}
 .presence-online{color:#15803d;font-weight:700}.profile-details,.profile-form-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr));gap:12px;margin-block:16px}.profile-details dt{color:#475569;font-size:.85rem}.profile-details dd{margin:2px 0 0;overflow-wrap:anywhere}.profile-images{display:flex;flex-wrap:wrap;gap:16px;margin-block:12px}.profile-images figure{margin:0;max-width:100%}.profile-images img{display:block;max-width:min(100%,420px);max-height:340px;object-fit:contain;border-radius:8px}.profile-images figcaption{margin-top:4px}#profile-review:empty,.profile-images:empty{display:none}
+.id-scan-dialog{max-width:min(620px,94vw);border:0;border-radius:14px;padding:22px}.id-scan-dialog video{display:block;width:100%;max-height:52vh;background:#111;border-radius:8px;margin-top:12px}
 </style>
 <header><div><div class="brand"><span class="mark">◈</span>Quiz Studio</div><nav aria-label="Workspace"></nav></div></header>
 <main id="main"></main><dialog id="editor"></dialog>
@@ -451,10 +452,10 @@ function syncProfilePresence() {
   }
   if (profileHeartbeat) return;
   const pulse = () => {
-    if (authToken && !teacher && !document.hidden) void examAction('profile-presence', {}).catch(() => {});
+    if (authToken && !teacher) void examAction('profile-presence', {}).catch(() => {});
   };
   pulse();
-  profileHeartbeat = setInterval(pulse, 30000);
+  profileHeartbeat = setInterval(pulse, 20000);
 }
 
 document.addEventListener('visibilitychange', () => {
@@ -521,6 +522,9 @@ function profileDetails(student, profile) {
     ['Full name', student.full_name], ['Login ID', profile.student_id], ['Class roll', student.class_roll],
     ['MAKAUT roll', student.makaut_roll], ['College email', student.college_email],
     ['Department', profile.department], ['Semester', profile.semester], ['Section', profile.section],
+    ['Date of birth', profile.date_of_birth], ['Address', profile.address], ['Student phone', profile.student_phone],
+    ['Father’s name', profile.father_name], ['Father’s phone', profile.father_phone],
+    ['Guardian’s name', profile.guardian_name], ['Guardian’s phone', profile.guardian_phone],
   ];
   return '<dl class="profile-details">' + fields.map(([label, value]) =>
     '<div><dt>' + esc(label) + '</dt><dd>' + esc(value || '—') + '</dd></div>'
@@ -661,7 +665,7 @@ function renderStudentProfile(panel, student, profile) {
 function studentManagementView() {
   if (!teacher) return route('Overview');
   main.innerHTML = `<section class="card"><h1>Student Management</h1>
-    <p>Online indicates a student was active in Quiznexa within the last 90 seconds.</p>
+    <p>Online indicates a student was active in Quiznexa within the last 2 minutes.</p>
     <label class="actions">Find a student <input id="profile-search" type="search" placeholder="Name or roll"></label>
     <div id="profile-directory" class="actions" aria-live="polite"></div>
     <section id="profile-review" class="actions" aria-label="Student profile review" tabindex="-1"></section>
@@ -682,7 +686,7 @@ function studentManagementView() {
       <tr><td>${esc(student.name)}</td><td>${esc(student.roll)}</td>
       <td><span class="${student.online ? 'presence-online' : 'muted'}">${student.online ? '✓ Online' : 'Offline'}</span></td>
       <td>${esc(profileStatus[student.status] || 'Not submitted')}</td>
-      <td><button type="button" data-open-profile="${esc(student.email)}">View profile</button></td></tr>`).join('')}</tbody></table></div>` : '<p>No students found.</p>';
+      <td><div class="row"><button type="button" data-open-profile="${esc(student.email)}">View profile</button><button type="button" data-edit-profile="${esc(student.email)}">Edit student</button></div></td></tr>`).join('')}</tbody></table></div>` : '<p>No students found.</p>';
   }
 
   async function refresh() {
@@ -743,10 +747,90 @@ function studentManagementView() {
       if (review.isConnected && generation === opening) review.textContent = error.message;
     }
   }
+
+  async function openEditor(email) {
+    const generation = ++opening;
+    selected = email;
+    review.textContent = 'Loading editable student details…';
+    try {
+      const {student, profile} = await examAction('teacher-profile', {email});
+      if (!review.isConnected || generation !== opening) return;
+      const fields = [
+        ['full_name', 'Full name', student.full_name, 'text', 160],
+        ['date_of_birth', 'Date of birth', profile.date_of_birth, 'date', 10],
+        ['student_phone', 'Student phone', profile.student_phone, 'tel', 24],
+        ['department', 'Department', profile.department, 'text', 80],
+        ['semester', 'Semester', profile.semester, 'text', 80],
+        ['section', 'Section', profile.section, 'text', 80],
+        ['father_name', 'Father’s name', profile.father_name, 'text', 120],
+        ['father_phone', 'Father’s phone', profile.father_phone, 'tel', 24],
+        ['guardian_name', 'Guardian’s name', profile.guardian_name, 'text', 120],
+        ['guardian_phone', 'Guardian’s phone', profile.guardian_phone, 'tel', 24],
+      ];
+      review.innerHTML = `<h2>Edit student</h2><p>${esc(email)}</p>
+        <form id="teacher-edit-profile"><div class="profile-form-fields">${fields.map(([key,label,value,type,max]) =>
+          `<label>${esc(label)} <input name="${key}" type="${type}" value="${esc(value || '')}" maxlength="${max}"${key === 'full_name' ? ' required' : ''}></label>`).join('')}</div>
+          <label>Address <textarea name="address" maxlength="500">${esc(profile.address || '')}</textarea></label>
+          <div class="row actions"><button class="primary">Save student details</button><button type="button" id="return-student-profile">View profile</button></div><p role="status"></p>
+        </form>
+        <form class="actions" id="teacher-edit-password"><h3>Change login password</h3>
+          <label>Teacher admin key <input name="key" type="password" autocomplete="off" required></label>
+          <label>New password <input name="password" type="password" autocomplete="new-password" minlength="8" maxlength="72" required></label>
+          <label>Confirm new password <input name="confirmation" type="password" autocomplete="new-password" minlength="8" maxlength="72" required></label>
+          <button class="primary actions">Change password</button><p role="status"></p>
+        </form>`;
+      review.focus();
+      review.querySelector('#return-student-profile').onclick = () => { void openProfile(email); };
+
+      const form = review.querySelector('#teacher-edit-profile');
+      form.onsubmit = async event => {
+        event.preventDefault();
+        const button = form.querySelector('button');
+        const status = form.querySelector('[role="status"]');
+        button.disabled = true;
+        try {
+          await examAction('edit-profile', {email,...Object.fromEntries(new FormData(form))});
+          status.textContent = 'Student details saved.';
+          await refresh();
+        } catch (error) {
+          status.textContent = error.message;
+        } finally {
+          button.disabled = false;
+        }
+      };
+
+      const passwordForm = review.querySelector('#teacher-edit-password');
+      passwordForm.onsubmit = async event => {
+        event.preventDefault();
+        const {key,password,confirmation} = Object.fromEntries(new FormData(passwordForm));
+        const status = passwordForm.querySelector('[role="status"]');
+        if (password !== confirmation) {
+          status.textContent = 'Enter the same new password twice.';
+          return;
+        }
+        const button = passwordForm.querySelector('button');
+        button.disabled = true;
+        try {
+          const result = await examAction('set-profile-password', {email,password,confirmation}, key.trim());
+          passwordForm.reset();
+          status.textContent = result.retained ? 'Password changed and saved.' : 'Password changed. The saved-password download could not be updated.';
+        } catch (error) {
+          status.textContent = error.message;
+        } finally {
+          button.disabled = false;
+        }
+      };
+    } catch (error) {
+      if (review.isConnected && generation === opening) review.textContent = error.message;
+    }
+  }
+
   search.oninput = list;
   directory.onclick = event => {
     const button = event.target.closest('button[data-open-profile]');
     if (button) void openProfile(button.dataset.openProfile);
+    const edit = event.target.closest('button[data-edit-profile]');
+    if (edit) void openEditor(edit.dataset.editProfile);
   };
   directory.textContent = 'Loading students…';
   void refresh();
@@ -1179,7 +1263,130 @@ async function setup() {
   }
 }
 
-function setupForm(){main.innerHTML=`<section class="card narrow"><h2>Set up your quiz</h2><form id="setup"><label for="subject">Subject</label><select id="subject">${options(['All',...subjects()])}</select><label for="difficulty">Difficulty</label><select id="difficulty">${options(['All','Easy','Medium','Hard'])}</select><label for="count">Number of questions</label><input type="number" id="count" value="5" min="1" required><p id="available" class="muted"></p>${hosted?'<button class="primary actions">Begin camera exam →</button><p class="muted">Camera exams require sign-in. Camera frames are processed on this device.</p><p role="status" id="camera-status"></p>':'<button class="primary actions">Begin practice →</button>'}</form></section>`;const form=document.querySelector('#setup'),{subject,difficulty,count}=form.elements;const pool=()=>questions.filter(q=>(subject.value==='All'||q.subject===subject.value)&&(difficulty.value==='All'||q.difficulty===difficulty.value));function update(){let n=pool().length;count.max=n;document.querySelector('#available').textContent=n+' available · 30 seconds per question'}form.onchange=update;update();let checking=false;form.onsubmit=async e=>{e.preventDefault();if(cameraStarting||checking)return;const monitored=hosted;if(monitored){checking=true;const status=form.querySelector('#camera-status');status.textContent='Checking exam eligibility…';try{const {state}=await examAction('exam-status',{});if(!form.isConnected)return;if(state!=='available'){examAccessMessage(state);return;}}catch(error){status.textContent=error.message;return;}finally{checking=false;}}const items=pool();for(let i=items.length-1;i>0;i--){let j=Math.floor(Math.random()*(i+1));[items[i],items[j]]=[items[j],items[i]]}const chosen=items.slice(0,Number(count.value));if(!chosen.length)return;if(monitored&&!await startExamCamera(form))return;session={attemptId:hosted?crypto.randomUUID():null,items:chosen,subject:subject.value,answers:Array(chosen.length).fill(0),index:0,end:Date.now()+30000*chosen.length};showQuestion();timer=setInterval(tick,250);if(examCamera)examCamera.check=setInterval(checkExamCamera,250)}}
+
+let idOcrLibrary;
+
+function readIdOcrLibrary() {
+  if (globalThis.Tesseract?.createWorker) return Promise.resolve(globalThis.Tesseract);
+  if (!idOcrLibrary) {
+    idOcrLibrary = new Promise((resolve, reject) => {
+      const script = document.createElement('script');
+      script.src = 'https://cdn.jsdelivr.net/npm/tesseract.js@6.0.1/dist/tesseract.min.js';
+      script.referrerPolicy = 'no-referrer';
+      script.onload = () => globalThis.Tesseract?.createWorker ? resolve(globalThis.Tesseract) : reject(Error('Could not load ID text recognition.'));
+      script.onerror = () => {
+        script.remove();
+        reject(Error('Could not load ID text recognition. Check your connection and try again.'));
+      };
+      document.head.append(script);
+    }).catch(error => { idOcrLibrary = null; throw error; });
+  }
+  return idOcrLibrary;
+}
+
+const idWords = value => value.normalize('NFKD').replace(/\p{M}/gu, '').toUpperCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+
+async function verifyLiveExamId(form, attemptId) {
+  const notice = form.querySelector('#camera-status');
+  let names;
+  try {
+    ({names} = await examAction('exam-id-name', {}));
+  } catch (error) {
+    if (notice.isConnected) notice.textContent = error.message;
+    return false;
+  }
+  if (!form.isConnected) return false;
+
+  const modal = document.createElement('dialog');
+  modal.className = 'id-scan-dialog';
+  modal.setAttribute('aria-labelledby','exam-id-scan-title');
+  modal.innerHTML = `<h2 id="exam-id-scan-title">Show your college ID card</h2>
+    <p>Hold the card close to the camera so your full name is clear. The image is read on this device.</p>
+    <video playsinline autoplay muted aria-label="Live ID card camera"></video>
+    <div class="row actions"><button type="button" class="primary" disabled>Scan and confirm name</button>
+    <button type="button" data-cancel>Cancel</button></div><p role="status">Starting camera…</p>`;
+  document.body.append(modal);
+  const video = modal.querySelector('video');
+  const start = modal.querySelector('button.primary');
+  const status = modal.querySelector('[role="status"]');
+  return await new Promise(resolve => {
+    let stream;
+    let worker;
+    let verified = false;
+    let closed = false;
+    let scanning = false;
+    modal.addEventListener('close', () => {
+      closed = true;
+      stream?.getTracks().forEach(track => track.stop());
+      if (worker) void worker.terminate().catch(() => {});
+      modal.remove();
+      resolve(verified);
+    }, {once:true});
+    modal.querySelector('[data-cancel]').onclick = () => modal.close();
+    start.onclick = async () => {
+      if (scanning || !video.videoWidth) return;
+      scanning = true;
+      start.disabled = true;
+      status.textContent = 'Reading the name on your card…';
+      const frame = document.createElement('canvas');
+      frame.width = video.videoWidth;
+      frame.height = video.videoHeight;
+      frame.getContext('2d').drawImage(video, 0, 0);
+      try {
+        if (!worker) {
+          const library = await readIdOcrLibrary();
+          if (closed) return;
+          const nextWorker = await library.createWorker('eng', 1);
+          if (closed) {
+            await nextWorker.terminate();
+            return;
+          }
+          worker = nextWorker;
+        }
+        const {data} = await worker.recognize(frame);
+        if (closed) return;
+        const scan = ' ' + idWords(data.text) + ' ';
+        const match = names.find(name => idWords(name) && scan.includes(' ' + idWords(name) + ' '));
+        if (!match) {
+          status.textContent = 'The name could not be matched. Improve the lighting, move the card closer, and scan again.';
+          return;
+        }
+        await examAction('exam-id-check', {attemptId, name: match});
+        if (closed) return;
+        verified = true;
+        notice.textContent = 'ID card name confirmed.';
+        modal.close();
+      } catch (error) {
+        if (!closed) status.textContent = error.message || 'Could not scan the card.';
+      } finally {
+        frame.width = frame.height = 0;
+        scanning = false;
+        if (!closed) start.disabled = false;
+      }
+    };
+    modal.showModal();
+    (async () => {
+      try {
+        const camera = await navigator.mediaDevices.getUserMedia({video: {facingMode:{ideal:'environment'},width:{ideal:1280}},audio:false});
+        if (closed) {
+          camera.getTracks().forEach(track => track.stop());
+          return;
+        }
+        stream = camera;
+        video.srcObject = camera;
+        await video.play();
+        if (!closed) {
+          status.textContent = 'Position your college ID in the camera and scan when ready.';
+          start.disabled = false;
+        }
+      } catch {
+        if (!closed) status.textContent = 'Camera unavailable. Allow camera access and reopen the scan.';
+      }
+    })();
+  });
+}
+
+function setupForm(){main.innerHTML=`<section class="card narrow"><h2>Set up your quiz</h2><form id="setup"><label for="subject">Subject</label><select id="subject">${options(['All',...subjects()])}</select><label for="difficulty">Difficulty</label><select id="difficulty">${options(['All','Easy','Medium','Hard'])}</select><label for="count">Number of questions</label><input type="number" id="count" value="5" min="1" required><p id="available" class="muted"></p>${hosted?'<button class="primary actions">Begin camera exam →</button><p class="muted">Camera exams require sign-in. Camera frames are processed on this device.</p><p role="status" id="camera-status"></p>':'<button class="primary actions">Begin practice →</button>'}</form></section>`;const form=document.querySelector('#setup'),{subject,difficulty,count}=form.elements;const pool=()=>questions.filter(q=>(subject.value==='All'||q.subject===subject.value)&&(difficulty.value==='All'||q.difficulty===difficulty.value));function update(){let n=pool().length;count.max=n;document.querySelector('#available').textContent=n+' available · 30 seconds per question'}form.onchange=update;update();let checking=false;form.onsubmit=async e=>{e.preventDefault();if(cameraStarting||checking)return;const monitored=hosted;if(monitored){checking=true;const status=form.querySelector('#camera-status');status.textContent='Checking exam eligibility…';try{const {state}=await examAction('exam-status',{});if(!form.isConnected)return;if(state!=='available'){examAccessMessage(state);return;}}catch(error){status.textContent=error.message;return;}finally{checking=false;}}const items=pool();for(let i=items.length-1;i>0;i--){let j=Math.floor(Math.random()*(i+1));[items[i],items[j]]=[items[j],items[i]]}const chosen=items.slice(0,Number(count.value));if(!chosen.length)return;const attemptId=hosted?crypto.randomUUID():null;if(monitored&&!teacher){checking=true;try{if(!await verifyLiveExamId(form,attemptId)||!form.isConnected)return;}finally{checking=false;}}if(monitored&&!await startExamCamera(form))return;session={attemptId,items:chosen,subject:subject.value,answers:Array(chosen.length).fill(0),index:0,end:Date.now()+30000*chosen.length};showQuestion();timer=setInterval(tick,250);if(examCamera)examCamera.check=setInterval(checkExamCamera,250)}}
 function tick(){if(!session||session.paused)return;const seconds=Math.max(0,Math.ceil((session.end-Date.now())/1000));document.querySelector('.clock').textContent=Math.floor(seconds/60)+':'+String(seconds%60).padStart(2,'0');if(!seconds)finish()}
 function showQuestion(){const {items,index,answers}=session,q=items[index];main.innerHTML=`<section class="card narrow"><div class="row spread"><span class="tag">${esc(q.subject)} · ${esc(q.difficulty)}</span><b class="clock" aria-label="Time left"></b></div><div class="line"><i style="width:${100*(index+1)/items.length}%"></i></div><p class="muted">Question ${index+1} of ${items.length}</p><h2>${esc(q.prompt)}</h2>${keys.map((k,i)=>`<button class="option" aria-pressed="${answers[index]===i+1}" onclick="choose(${i+1})"><b>${k.toUpperCase()}</b>${esc(q[k])}</button>`).join('')}<div class="row spread actions"><small>You can leave a question unanswered.</small><button class="primary" onclick="advance()">${index===items.length-1?'Submit quiz':'Next question →'}</button></div></section>`;tick()}
 function choose(answer){session.answers[session.index]=answer;document.querySelectorAll('.option').forEach((el,i)=>el.setAttribute('aria-pressed',i+1===answer))}
