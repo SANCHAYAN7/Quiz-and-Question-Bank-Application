@@ -3432,9 +3432,9 @@ function scheduledExamsView() {
       <div class="profile-form-fields">
         <label>Opens (IST) <input name="opens" type="datetime-local" required></label>
         <label>Closes (IST) <input name="closes" type="datetime-local" required></label>
-        <label>Access code <input name="code" minlength="6" maxlength="24" pattern="[A-Za-z0-9]{6,24}" autocomplete="off" required></label>
+        <label>Access code <input name="code" inputmode="numeric" minlength="4" maxlength="4" pattern="[0-9]{4}" autocomplete="off" required></label>
       </div>
-      <p>Use 6–24 letters or digits for the access code. Share it with students separately.</p>
+      <p>Set a 4-digit code, such as 0427. Share it with students separately. Set the opening and closing times in IST.</p>
       <label>Question CSV <input name="csv" type="file" accept=".csv,text/csv" required></label>
       <p class="muted">Up to 100 questions. Columns: subject,difficulty,prompt,a,b,c,d,correct.</p>
       <button class="primary actions">Schedule exam</button> <p role="status"></p>
@@ -3492,11 +3492,16 @@ function scheduledExamsView() {
       if (!file?.size || file.size > 256*1024 || !/\.csv$/i.test(file.name)) {
         throw Error('Choose a nonempty CSV of 256 KB or less.');
       }
+      const opens = new Date(fields.get('opens')+'+05:30');
+      const closes = new Date(fields.get('closes')+'+05:30');
+      if (opens <= new Date()) throw Error('Choose an opening time later than the current time in IST.');
+      if (closes <= opens || closes-opens > 3*60*60*1000) {
+        throw Error('The closing time must be after opening and within 3 hours.');
+      }
       const questions = readScheduledCsv(await file.text());
       await scheduledExamAction('create',{
         title:fields.get('title').trim(),code:fields.get('code'),
-        opens_at:new Date(fields.get('opens')+'+05:30').toISOString(),
-        closes_at:new Date(fields.get('closes')+'+05:30').toISOString(),
+        opens_at:opens.toISOString(),closes_at:closes.toISOString(),
         questions,
       });
       create.reset();
@@ -3537,7 +3542,7 @@ function scheduledExamsView() {
 
 function scheduledExamJoin(exam) {
   main.innerHTML = `<section class="card narrow"><h1>${esc(exam.title)}</h1>
-    <form class="actions"><label>Exam code <input name="code" type="password" minlength="6" maxlength="24" autocomplete="off" required></label>
+    <form class="actions"><label>4-digit exam code <input name="code" type="password" inputmode="numeric" minlength="4" maxlength="4" pattern="[0-9]{4}" autocomplete="off" required></label>
     <button class="primary actions">Verify ID and start</button>
     <p>Camera and microphone checks run on this device. Audio is not recorded or uploaded. A possible phone detection sends a snapshot to the teacher.</p>
     <p id="camera-status" role="status"></p></form>
