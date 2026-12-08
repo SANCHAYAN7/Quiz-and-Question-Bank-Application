@@ -2800,6 +2800,18 @@ function studentAccountsView(view = 'accounts') {
   main.innerHTML = `<section class="card">
     <h1>Student Management</h1>
     ${studentManagementBlocks(view)}
+    ${accountsView ? `<form id="new-student" class="student-management-section actions">
+      <h2>Add new student</h2>
+      <div class="profile-form-fields">
+        <label>Full name <input name="name" minlength="2" maxlength="160" required></label>
+        <label>Class roll <input name="roll" inputmode="numeric" pattern="[0-9]{1,20}" required></label>
+        <label>MAKAUT roll <input name="makautRoll" inputmode="numeric" pattern="[0-9]{1,20}"></label>
+        <label>College email <input name="collegeEmail" type="email" maxlength="150"></label>
+        <label>Quiznexa login ID <input name="email" type="email" maxlength="100" required></label>
+      </div>
+      <label><input name="createLogin" type="checkbox" checked> Create login and temporary password</label>
+      <button class="primary actions">Add student</button><p role="status"></p>
+    </form>` : ''}
     <form id="manage-students" class="student-management-section actions" tabindex="-1" aria-labelledby="student-accounts-title">
       <h2 id="student-accounts-title">${accountsView ? 'Student accounts' : requestsView ? 'Request approval' : 'Exam performance'}</h2>
       ${view !== 'performance' ? '<label>Teacher admin key <input name="key" type="password" autocomplete="off" required></label>' : ''}
@@ -2809,7 +2821,8 @@ function studentAccountsView(view = 'accounts') {
       <button type="button" data-action="set-makaut-roll">Save MAKAUT roll</button>
       <div class="row actions">
         <button type="button" id="copy-student-id">Copy student ID</button>
-        <button type="button" data-action="enroll-one">Create this student login</button>
+        <button type="button" data-action="enroll-one">Create student login ID</button>
+        <button type="button" data-action="delete-student">Delete unused student</button>
 
         <button type="button" data-action="reset-password">Reset password</button>
         <button type="button" data-action="suspend">Suspend</button>
@@ -2909,6 +2922,7 @@ function studentAccountsView(view = 'accounts') {
       const allowed = {
         enroll: students.some(student => student.status === 'pending'),
         'enroll-one': selected?.status === 'pending',
+        'delete-student': selected?.status === 'pending',
         'set-makaut-roll': Boolean(selected),
         'reset-password': selected && selected.status !== 'pending',
         suspend: selected?.status === 'active',
@@ -2918,10 +2932,10 @@ function studentAccountsView(view = 'accounts') {
     }
   }
 
-  async function refresh() {
+  async function refresh(preferred) {
     const {students: roster} = await examAction('students', {});
     if (!form.isConnected) return;
-    const selected = select.value || teacherSelectedStudent;
+    const selected = preferred || select.value || teacherSelectedStudent;
     students = roster;
     select.replaceChildren(...students.map(student => new Option(student.email + ' — ' + student.status, student.email)));
     if (students.some(student => student.email === selected)) select.value = selected;
@@ -2964,6 +2978,66 @@ function studentAccountsView(view = 'accounts') {
     }
   }
 
+  const addForm = main.querySelector('#new-student');
+  if (addForm) {
+    const fields = addForm.elements;
+    const emailField = fields.namedItem('email');
+    function suggestLogin() {
+      if (emailField.dataset.edited) return;
+      const name = fields.namedItem('name').value.trim().normalize('NFKD').toLowerCase().replace(/[^a-z]/g,'');
+      const roll = fields.namedItem('roll').value.trim();
+      emailField.value = name && roll ? name+roll+'@quiznexa.ai' : '';
+    }
+    fields.namedItem('name').oninput = suggestLogin;
+    fields.namedItem('roll').oninput = suggestLogin;
+    emailField.oninput = () => {emailField.dataset.edited = emailField.value ? '1' : '';};
+    addForm.onsubmit = async event => {
+      event.preventDefault();
+      if (busy || !enterAdminKey()) return;
+      const notice = addForm.querySelector('[role="status"]');
+      const button = addForm.querySelector('button');
+      const input = Object.fromEntries(new FormData(addForm));
+      const email = input.email.trim().toLowerCase();
+      if (!studentLogin.test(email)) {
+        notice.textContent = 'Use a name and roll number followed by @quiznexa.ai.';
+        return;
+      }
+      const key = keyField.value.trim();
+      busy = true;
+      button.disabled = true;
+      updateButtons();
+      notice.textContent = 'Adding student…';
+      let added = false;
+      try {
+        await examAction('add-student',{...input,email},key);
+        added = true;
+        notice.textContent = 'Student added. Login is pending.';
+        addForm.reset();
+        delete emailField.dataset.edited;
+        if (input.createLogin) {
+          const login = await examAction('enroll-one',{email},key);
+          if (!login.created.length) throw Error('Login was not created. Use Create student login ID to retry.');
+          if (form.isConnected) {
+            offerDownload(login.created);
+            downloadStudentLogins(login.created);
+          }
+          notice.textContent = 'Student and login created. Save the temporary password.';
+        }
+      } catch (error) {
+        notice.textContent = (added ? 'Student added. ' : '') + error.message;
+      } finally {
+        if (added) {
+          teacherSelectedStudent = email;
+          await refresh(email).catch(()=>{status.textContent='Reopen Student accounts to refresh the list.';});
+        }
+        keyField.value = '';
+        busy = false;
+        button.disabled = false;
+        if (form.isConnected) updateButtons();
+      }
+    };
+  }
+
   for (const button of buttons) {
     button.onclick = async () => {
       if (busy || !enterAdminKey()) return;
@@ -2977,6 +3051,7 @@ function studentAccountsView(view = 'accounts') {
       const prompts = {
         enroll: 'Create login IDs and passwords for all pending students?',
         'enroll-one': 'Create the login ID and password for ' + email + '?',
+        'delete-student': 'Permanently delete this unused student entry: ' + email + '?',
         'reset-password': 'Reset the password for ' + email + '? The old password will stop working.',
         suspend: 'Suspend sign-in for ' + email + '?',
         reactivate: 'Restore sign-in for ' + email + '?',
@@ -2996,6 +3071,10 @@ function studentAccountsView(view = 'accounts') {
             downloadStudentLogins(result.created);
           }
           status.textContent = result.created.length + ' created, ' + result.existing.length + ' already present, ' + result.failed.length + ' failed.';
+        } else if (action === 'delete-student') {
+          teacherSelectedStudent = '';
+          details.replaceChildren();
+          status.textContent = 'Unused student deleted.';
         } else if (action === 'set-makaut-roll') {
           status.textContent = 'MAKAUT roll saved for ' + email + '.';
         } else if (action === 'reset-password') {
