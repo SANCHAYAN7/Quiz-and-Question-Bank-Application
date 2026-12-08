@@ -568,6 +568,100 @@ async function studentProfileView() {
   }
 }
 
+
+function captureProfileCard() {
+  const modal = document.createElement('dialog');
+  modal.className = 'id-scan-dialog';
+  modal.setAttribute('aria-labelledby','profile-card-camera-title');
+  modal.innerHTML = `<h2 id="profile-card-camera-title">Live ID card camera</h2>
+    <p>Hold the entire college ID card still in good light.</p>
+    <video autoplay muted playsinline aria-label="Live college ID camera"></video>
+    <div class="row actions"><button type="button" class="primary" disabled>Capture ID card</button>
+    <button type="button" data-cancel>Cancel</button></div><p role="status">Starting camera…</p>`;
+  document.body.append(modal);
+  const video = modal.querySelector('video');
+  const capture = modal.querySelector('button.primary');
+  const status = modal.querySelector('[role="status"]');
+  return new Promise(resolve => {
+    let stream, image, closed = false;
+    modal.addEventListener('close', () => {
+      closed = true;
+      stream?.getTracks().forEach(track => track.stop());
+      modal.remove();
+      resolve(image || null);
+    }, {once:true});
+    modal.querySelector('[data-cancel]').onclick = () => modal.close();
+    capture.onclick = () => {
+      if (!video.videoWidth) return;
+      const frame = document.createElement('canvas');
+      const scale = Math.min(1, 1500 / Math.max(video.videoWidth, video.videoHeight));
+      frame.width = Math.round(video.videoWidth * scale);
+      frame.height = Math.round(video.videoHeight * scale);
+      frame.getContext('2d').drawImage(video, 0, 0, frame.width, frame.height);
+      for (const quality of [0.9, 0.75, 0.6]) {
+        image = frame.toDataURL('image/jpeg', quality);
+        if (image.length <= 850000) break;
+      }
+      if (image.length > 850000) {
+        image = null;
+        status.textContent = 'The capture is too large. Move the card closer and try again.';
+        return;
+      }
+      modal.close();
+    };
+    modal.showModal();
+    (async () => {
+      try {
+        const camera = await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'},width:{ideal:1600}},audio:false});
+        if (closed) {
+          camera.getTracks().forEach(track => track.stop());
+          return;
+        }
+        stream = camera;
+        video.srcObject = camera;
+        await video.play();
+        if (!closed) {
+          status.textContent = 'Position the card so the portrait and text are both visible.';
+          capture.disabled = false;
+        }
+      } catch {
+        if (!closed) status.textContent = 'Camera unavailable. Allow camera access and open the live scan again.';
+      }
+    })();
+  });
+}
+
+function readCardFields(text, student) {
+  const lines = text.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+  const readLabel = label => {
+    const pattern = new RegExp('^(?:' + label + ')\\s*[:.–—-]?\\s*(.{1,80})$', 'i');
+    return lines.map(line => line.match(pattern)?.[1]?.trim()).find(Boolean) || '';
+  };
+  const words = ' ' + idWords(text) + ' ';
+  const rosterName = student.full_name || '';
+  const name = rosterName && words.includes(' ' + idWords(rosterName) + ' ') ? rosterName :
+    readLabel('(?:student\\s+)?name');
+  const roll = [student.makaut_roll, student.class_roll].find(value => value && words.includes(' ' + idWords(String(value)) + ' ')) ||
+    readLabel('(?:MAKAUT\\s+|university\\s+)?roll(?:\\s+no\\.?)?');
+  return {
+    name, roll,
+    department: readLabel('(?:department|course|branch|programme|program)\\b'),
+    semester: readLabel('(?:semester|sem\\.?)\\b'),
+    section: readLabel('section\\b'),
+  };
+}
+
+async function recognizeProfileCard(card, student) {
+  const library = await readIdOcrLibrary();
+  const worker = await library.createWorker('eng', 1);
+  try {
+    const {data} = await worker.recognize(card);
+    return readCardFields(data.text, student);
+  } finally {
+    await worker.terminate();
+  }
+}
+
 function renderStudentProfile(panel, student, profile) {
   const editable = profile.status === 'draft' || profile.status === 'changes_requested';
   panel.innerHTML = `<div class="row spread"><h1>My profile</h1><strong class="tag">${esc(profileStatus[profile.status])}</strong></div>
@@ -576,10 +670,9 @@ function renderStudentProfile(panel, student, profile) {
     <div class="profile-images"></div>
     ${editable ? `<form id="my-profile-form" class="actions">
       <h2>Scan your college ID card</h2>
-      <p>Use your camera or select a clear photo. Check the details before submitting for teacher review.</p>
-      <label>ID card image <input type="file" name="idCard" accept="image/*" capture="environment"${profile.card_image ? '' : ' required'}></label>
-      <button type="button" id="extract-id-photo">Use the portrait on my ID card</button>
-      <label>Profile photo (optional) <input type="file" name="photo" accept="image/*"></label>
+      <p>Capture the card with the live camera. Check the detected portrait and details before submitting.</p>
+      <button type="button" id="scan-profile-card">Open live ID camera</button>
+      <div id="scanned-card-details" class="actions"></div>
       <div class="profile-form-fields">
         <label>Department <input name="department" maxlength="80" value="${esc(profile.department)}"></label>
         <label>Semester <input name="semester" maxlength="80" value="${esc(profile.semester)}"></label>
@@ -591,61 +684,53 @@ function renderStudentProfile(panel, student, profile) {
   profileImages(panel, profile);
   const form = panel.querySelector('#my-profile-form');
   if (!form) return;
-  let cardImage = profile.card_image;
-  let profilePhoto = profile.profile_photo;
+  let cardImage = null;
+  let profilePhoto = null;
   const status = form.querySelector('[role="status"]');
   const save = form.querySelector('button[type=submit]');
-  const extract = form.querySelector('#extract-id-photo');
-  extract.onclick = async () => {
-    if (!cardImage) {
-      status.textContent = 'Add a college ID card image first.';
-      return;
-    }
-    extract.disabled = true;
-    save.disabled = true;
-    status.textContent = 'Looking for the portrait on your device…';
-    try {
-      profilePhoto = await cropProfilePhoto(cardImage);
-      profileImages(panel, {...profile, card_image: cardImage, profile_photo: profilePhoto});
-      status.textContent = 'Check the cropped portrait before submitting.';
-    } catch {
-      status.textContent = 'Could not crop a portrait. You can upload a separate profile photo.';
-    } finally {
-      extract.disabled = false;
-      save.disabled = false;
-    }
-  };
-  form.idCard.onchange = async () => {
-    if (!form.idCard.files[0]) return;
+  const scan = form.querySelector('#scan-profile-card');
+  const detected = form.querySelector('#scanned-card-details');
+  save.disabled = true;
+  scan.onclick = async () => {
+    scan.disabled = true;
     save.disabled = true;
     try {
-      cardImage = await profileImage(form.idCard.files[0], 1500, 850000);
-      profileImages(panel, {...profile, card_image: cardImage, profile_photo: profilePhoto});
-      status.textContent = 'ID card added. Check your details and submit for approval.';
+      const capture = await captureProfileCard();
+      if (!capture || !form.isConnected) return;
+      cardImage = capture;
+      profilePhoto = null;
+      detected.replaceChildren();
+      status.textContent = 'Reading card details and cropping the portrait on this device…';
+      profileImages(panel, {...profile, card_image:cardImage, profile_photo:null});
+      const [textResult, portrait] = await Promise.allSettled([
+        recognizeProfileCard(cardImage, student), cropProfilePhoto(cardImage),
+      ]);
+      if (!form.isConnected) return;
+      if (portrait.status === 'fulfilled') profilePhoto = portrait.value;
+      if (textResult.status === 'fulfilled') {
+        const fields = textResult.value;
+        for (const key of ['department','semester','section']) {
+          if (fields[key]) form.elements.namedItem(key).value = fields[key];
+        }
+        detected.innerHTML = '<p><strong>Card scan</strong></p><p>Name ' + esc(fields.name || 'Not read') +
+          ' · Roll ' + esc(fields.roll || 'Not read') + '</p>';
+      }
+      profileImages(panel, {...profile, card_image:cardImage, profile_photo:profilePhoto});
+      const notes = [];
+      if (textResult.status === 'rejected') notes.push('Card text could not be read.');
+      if (!profilePhoto) notes.push('The portrait could not be cropped. Rescan with a clearer view of the portrait.');
+      status.textContent = notes.length ? notes.join(' ') : 'Check the cropped portrait and detected details before submitting.';
     } catch (error) {
-      form.idCard.value = '';
-      status.textContent = error.message;
+      status.textContent = error.message || 'Could not capture the ID card.';
     } finally {
-      save.disabled = false;
-    }
-  };
-  form.photo.onchange = async () => {
-    if (!form.photo.files[0]) return;
-    save.disabled = true;
-    try {
-      profilePhoto = await profileImage(form.photo.files[0], 480, 220000);
-      profileImages(panel, {...profile, card_image: cardImage, profile_photo: profilePhoto});
-    } catch (error) {
-      form.photo.value = '';
-      status.textContent = error.message;
-    } finally {
-      save.disabled = false;
+      scan.disabled = false;
+      save.disabled = !cardImage;
     }
   };
   form.onsubmit = async event => {
     event.preventDefault();
     if (!cardImage || save.disabled) {
-      status.textContent = 'Add a college ID card image first.';
+      status.textContent = 'Scan your college ID card with the live camera first.';
       return;
     }
     const {department, semester, section} = Object.fromEntries(new FormData(form));
