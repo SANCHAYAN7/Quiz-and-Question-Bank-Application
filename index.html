@@ -925,7 +925,7 @@ function captureProfileCard() {
     return [(width-widthInFrame)/2, (height-heightInFrame)/2, widthInFrame, heightInFrame];
   };
   function positionGuide() {
-    if (!video.videoWidth || !video.clientWidth) return;
+    if (!stages[stageIndex] || !video.videoWidth || !video.clientWidth) return;
     const fit = Math.min(video.clientWidth/video.videoWidth, video.clientHeight/video.videoHeight);
     const [x,y,width,height] = cardBounds(video.videoWidth, video.videoHeight);
     Object.assign(guide.style, {
@@ -983,6 +983,7 @@ function captureProfileCard() {
         scannerSound(audio,true);
         stageIndex++;
         if (stageIndex === stages.length) {
+          clearInterval(timer);
           modal.close();
         } else {
           nextReadyAt=performance.now()+1700;
