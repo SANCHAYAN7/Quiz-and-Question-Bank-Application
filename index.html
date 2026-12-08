@@ -343,6 +343,8 @@ let cameraStarting = false;
 function stopExamCamera() {
   if (!examCamera) return;
   clearInterval(examCamera.check);
+  examCamera.micStream?.getTracks().forEach(track => track.stop());
+  if (examCamera.micContext) void examCamera.micContext.close().catch(() => {});
   examCamera.messages?.remove();
   examCamera.attentionNotice?.remove();
   examCamera.stream.getTracks().forEach(track => track.stop());
@@ -392,6 +394,7 @@ async function startExamCamera(form) {
     video.srcObject = stream;
     await video.play();
     examCamera = {stream, video, model, awaySince: null, attentionWarnings: 0, lastFrame: -1};
+    if (!teacher) void startExamMicrophone(examCamera);
     return true;
   } catch {
     stream?.getTracks().forEach(track => track.stop());
@@ -437,6 +440,7 @@ function checkExamCamera() {
   const reason = faces.length > 1 ? 'More than one face was detected.' :
     faces.length === 0 ? 'Your face was out of view.' : 'You appeared to look away from the screen.';
   trackExamAttention(examCamera, facingForward, now, reason);
+  if (!session?.paused) trackExamSpeech(examCamera, faces.length === 1 ? face : null, now);
 }
 
 function trackExamAttention(camera, facingForward, now, reason) {
@@ -445,8 +449,69 @@ function trackExamAttention(camera, facingForward, now, reason) {
     return;
   }
   camera.awaySince ??= now;
-  if (now-camera.awaySince < 20000) return;
-  camera.awaySince = now;
+  if (now-camera.awaySince < 10000) return;
+  issueExamWarning(camera, reason, 'Face the screen to continue.');
+}
+
+async function startExamMicrophone(camera) {
+  let stream;
+  let context;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:false},video:false});
+    if (examCamera !== camera) {
+      stream.getTracks().forEach(track => track.stop());
+      return;
+    }
+    const Audio = window.AudioContext || window.webkitAudioContext;
+    context = new Audio();
+    camera.micStream = stream;
+    camera.micContext = context;
+    const input = context.createMediaStreamSource(stream);
+    const speechBand = context.createBiquadFilter();
+    speechBand.type = 'bandpass';
+    speechBand.frequency.value = 950;
+    speechBand.Q.value = 0.45;
+    const analyser = context.createAnalyser();
+    analyser.fftSize = 1024;
+    input.connect(speechBand).connect(analyser);
+    camera.micAnalyser = analyser;
+    camera.micSamples = new Float32Array(analyser.fftSize);
+    await context.resume();
+  } catch {
+    stream?.getTracks().forEach(track => track.stop());
+    if (context && context.state !== 'closed') void context.close().catch(() => {});
+    if (examCamera === camera) {
+      camera.micAnalyser = null;
+      camera.micUnavailable = true;
+      if (camera.voiceStatus) camera.voiceStatus.textContent = 'Speech monitoring is unavailable. Check microphone permission.';
+    }
+  }
+}
+
+function trackExamSpeech(camera, face, now) {
+  if (!camera.micAnalyser || camera.micContext.state !== 'running') return;
+  if (now-(camera.lastSpeechSample ?? -Infinity) < 160) return;
+  const elapsed = Math.min(350,now-(camera.lastSpeechSample ?? now));
+  camera.lastSpeechSample = now;
+  const samples = camera.micSamples;
+  camera.micAnalyser.getFloatTimeDomainData(samples);
+  const rms = Math.sqrt(samples.reduce((energy, sample) => energy + sample*sample,0)/samples.length);
+  const mouthWidth = face ? Math.hypot(face[61].x-face[291].x,face[61].y-face[291].y) : 0;
+  const mouthOpen = mouthWidth > 0 && Math.hypot(face[13].x-face[14].x,face[13].y-face[14].y)/mouthWidth > .12;
+  if (rms >= .07 && mouthOpen) {
+    camera.lastLoudSpeech = now;
+    camera.loudSpeechMs = (camera.loudSpeechMs || 0) + elapsed;
+    if (camera.loudSpeechMs >= 1800) {
+      issueExamWarning(camera, 'Possible loud speech detected.', 'Keep quiet during the exam.');
+    }
+  } else if (now-(camera.lastLoudSpeech ?? -Infinity) > 650) {
+    camera.loudSpeechMs = 0;
+  }
+}
+
+function issueExamWarning(camera, reason, instruction) {
+  camera.awaySince = null;
+  camera.loudSpeechMs = 0;
   camera.attentionWarnings += 1;
   const count = camera.attentionWarnings;
   if (count >= 3) {
@@ -461,7 +526,7 @@ function trackExamAttention(camera, facingForward, now, reason) {
     main.before(banner);
     camera.attentionNotice = banner;
   }
-  camera.attentionNotice.textContent = 'Warning ' + count + ' of 3. ' + reason + ' Face the screen to continue.';
+  camera.attentionNotice.textContent = 'Warning ' + count + ' of 3. ' + reason + ' ' + instruction;
 }
 
 let phoneDetector;
@@ -491,10 +556,12 @@ const noticeTime = date => new Date(date).toLocaleString('en-IN',{timeZone:'Asia
 function startStudentExamMessages(camera) {
   const panel = document.createElement('details');
   panel.id = 'exam-message-panel';
-  panel.innerHTML = '<summary>Exam notifications</summary><p data-phone-status role="status"></p><div class="exam-message-list" aria-live="polite"></div>';
+  panel.innerHTML = '<summary>Exam notifications</summary><p data-phone-status role="status"></p><p data-voice-status role="status"></p><div class="exam-message-list" aria-live="polite"></div>';
   document.body.append(panel);
   camera.messages = panel;
   camera.phoneStatus = panel.querySelector('[data-phone-status]');
+  camera.voiceStatus = panel.querySelector('[data-voice-status]');
+  if (camera.micUnavailable) camera.voiceStatus.textContent = 'Speech monitoring is unavailable. Check microphone permission.';
   const summary = panel.querySelector('summary');
   const list = panel.querySelector('.exam-message-list');
   let previous = null;
@@ -710,6 +777,8 @@ function pauseExam(reason) {
       if(!approval.approved){status.textContent='Waiting for your teacher to approve.';return;}
       session.end=Date.now()+session.remaining;
       examCamera.awaySince=null;
+      examCamera.loudSpeechMs=0;
+      examCamera.lastSpeechSample=null;
       if (examCamera.attentionWarnings >= 3) examCamera.attentionWarnings=0;
       examCamera.lastFrame=-1;
       session.paused=false;
@@ -3220,7 +3289,7 @@ async function verifyLiveExamId(form, attemptId) {
   });
 }
 
-function setupForm(){main.innerHTML=`<section class="card narrow"><h2>Set up your quiz</h2><form id="setup"><label for="subject">Subject</label><select id="subject">${options(['All',...subjects()])}</select><label for="difficulty">Difficulty</label><select id="difficulty">${options(['All','Easy','Medium','Hard'])}</select><label for="count">Number of questions</label><input type="number" id="count" value="5" min="1" required><p id="available" class="muted"></p>${hosted?'<button class="primary actions">Begin camera exam →</button><p class="muted">Camera exams require sign-in. Camera checks run on this device. If a possible phone is detected, a snapshot is sent to your teacher for review.</p><p role="status" id="camera-status"></p>':'<button class="primary actions">Begin practice →</button>'}</form></section>`;const form=document.querySelector('#setup'),{subject,difficulty,count}=form.elements;const pool=()=>questions.filter(q=>(subject.value==='All'||q.subject===subject.value)&&(difficulty.value==='All'||q.difficulty===difficulty.value));function update(){let n=pool().length;count.max=hosted?Math.min(n,100):n;document.querySelector('#available').textContent=n+' available · 30 seconds per question'}form.onchange=update;update();let checking=false;form.onsubmit=async e=>{e.preventDefault();if(cameraStarting||checking)return;const monitored=hosted;if(monitored){checking=true;const status=form.querySelector('#camera-status');status.textContent='Checking exam eligibility…';try{const {state}=await examAction('exam-status',{});if(!form.isConnected)return;if(state!=='available'){examAccessMessage(state);return;}}catch(error){status.textContent=error.message;return;}finally{checking=false;}}const items=pool();for(let i=items.length-1;i>0;i--){let j=Math.floor(Math.random()*(i+1));[items[i],items[j]]=[items[j],items[i]]}let chosen=items.slice(0,Number(count.value));if(!chosen.length)return;const attemptId=hosted?crypto.randomUUID():null;if(monitored&&!teacher){checking=true;try{if(!await verifyLiveExamId(form,attemptId)||!form.isConnected)return;}finally{checking=false;}}if(monitored&&!await startExamCamera(form))return;if(monitored&&!teacher){checking=true;try{const assigned=await examAction('exam-start',{attemptId,subject:subject.value,difficulty:difficulty.value,count:Number(count.value)});if(!Array.isArray(assigned.questions)||!assigned.questions.length)throw Error('No exam questions were assigned. Try again.');chosen=assigned.questions;if(!form.isConnected){stopExamCamera();return;}}catch(error){stopExamCamera();form.querySelector('#camera-status').textContent=error.message;return;}finally{checking=false;}}session={attemptId,items:chosen,subject:subject.value,answers:Array(chosen.length).fill(0),index:0,end:Date.now()+30000*chosen.length};showQuestion();timer=setInterval(tick,250);if(examCamera)examCamera.check=setInterval(checkExamCamera,250)}}
+function setupForm(){main.innerHTML=`<section class="card narrow"><h2>Set up your quiz</h2><form id="setup"><label for="subject">Subject</label><select id="subject">${options(['All',...subjects()])}</select><label for="difficulty">Difficulty</label><select id="difficulty">${options(['All','Easy','Medium','Hard'])}</select><label for="count">Number of questions</label><input type="number" id="count" value="5" min="1" required><p id="available" class="muted"></p>${hosted?'<button class="primary actions">Begin camera exam →</button><p class="muted">Camera exams require sign-in. Camera and microphone checks run on this device. Audio is not recorded or uploaded. If a possible phone is detected, a snapshot is sent to your teacher for review.</p><p role="status" id="camera-status"></p>':'<button class="primary actions">Begin practice →</button>'}</form></section>`;const form=document.querySelector('#setup'),{subject,difficulty,count}=form.elements;const pool=()=>questions.filter(q=>(subject.value==='All'||q.subject===subject.value)&&(difficulty.value==='All'||q.difficulty===difficulty.value));function update(){let n=pool().length;count.max=hosted?Math.min(n,100):n;document.querySelector('#available').textContent=n+' available · 30 seconds per question'}form.onchange=update;update();let checking=false;form.onsubmit=async e=>{e.preventDefault();if(cameraStarting||checking)return;const monitored=hosted;if(monitored){checking=true;const status=form.querySelector('#camera-status');status.textContent='Checking exam eligibility…';try{const {state}=await examAction('exam-status',{});if(!form.isConnected)return;if(state!=='available'){examAccessMessage(state);return;}}catch(error){status.textContent=error.message;return;}finally{checking=false;}}const items=pool();for(let i=items.length-1;i>0;i--){let j=Math.floor(Math.random()*(i+1));[items[i],items[j]]=[items[j],items[i]]}let chosen=items.slice(0,Number(count.value));if(!chosen.length)return;const attemptId=hosted?crypto.randomUUID():null;if(monitored&&!teacher){checking=true;try{if(!await verifyLiveExamId(form,attemptId)||!form.isConnected)return;}finally{checking=false;}}if(monitored&&!await startExamCamera(form))return;if(monitored&&!teacher){checking=true;try{const assigned=await examAction('exam-start',{attemptId,subject:subject.value,difficulty:difficulty.value,count:Number(count.value)});if(!Array.isArray(assigned.questions)||!assigned.questions.length)throw Error('No exam questions were assigned. Try again.');chosen=assigned.questions;if(!form.isConnected){stopExamCamera();return;}}catch(error){stopExamCamera();form.querySelector('#camera-status').textContent=error.message;return;}finally{checking=false;}}session={attemptId,items:chosen,subject:subject.value,answers:Array(chosen.length).fill(0),index:0,end:Date.now()+30000*chosen.length};showQuestion();timer=setInterval(tick,250);if(examCamera)examCamera.check=setInterval(checkExamCamera,250)}}
 function tick(){if(!session||session.paused)return;const seconds=Math.max(0,Math.ceil((session.end-Date.now())/1000));document.querySelector('.clock').textContent=Math.floor(seconds/60)+':'+String(seconds%60).padStart(2,'0');if(!seconds)finish()}
 function showQuestion(){if(examCamera&&!teacher&&session.attemptId&&!examCamera.messages)startStudentExamMessages(examCamera);const {items,index,answers}=session,q=items[index];main.innerHTML=`<section class="card narrow"><div class="row spread"><span class="tag">${esc(q.subject)} · ${esc(q.difficulty)}</span><b class="clock" aria-label="Time left"></b></div><div class="line"><i style="width:${100*(index+1)/items.length}%"></i></div><p class="muted">Question ${index+1} of ${items.length}</p><h2>${esc(q.prompt)}</h2>${keys.map((k,i)=>`<button class="option" aria-pressed="${answers[index]===i+1}" onclick="choose(${i+1})"><b>${k.toUpperCase()}</b>${esc(q[k])}</button>`).join('')}<div class="row spread actions"><small>You can leave a question unanswered.</small><button class="primary" onclick="advance()">${index===items.length-1?'Submit quiz':'Next question →'}</button></div></section>`;tick()}
 function choose(answer){session.answers[session.index]=answer;document.querySelectorAll('.option').forEach((el,i)=>el.setAttribute('aria-pressed',i+1===answer))}
