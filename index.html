@@ -1881,13 +1881,28 @@ function teacherMfaQrSource(payload) {
 
 function teacherMfaEnroll(panel) {
   if(teacherFactor){panel.textContent='An authenticator is already enabled for the teacher account.';return;}
-  panel.innerHTML='<button type="button">Set up authenticator app</button><p role="status"></p>';
+  panel.innerHTML='<button type="button">Generate authenticator QR code</button><p role="status"></p>';
   const button=panel.querySelector('button');
   const status=panel.querySelector('[role="status"]');
   button.onclick=async()=>{
     button.disabled=true;
     try {
-      const enrollment=await supabase('/auth/v1/factors',{method:'POST',readBody:true,body:JSON.stringify({factor_type:'totp',friendly_name:'Quiznexa Teacher'})});
+      const account=await supabase('/auth/v1/user');
+      const factors=Array.isArray(account?.factors)?account.factors:[];
+      const verified=factors.find(factor=>factor.factor_type==='totp'&&factor.status==='verified');
+      if(verified){
+        teacherFactor=verified;
+        if(panel.isConnected)panel.textContent='An authenticator is already enabled for the teacher account.';
+        return;
+      }
+      const pending=factors.filter(factor=>factor.factor_type==='totp'&&factor.status==='unverified'&&
+        /^Quiznexa Teacher(?: [a-f0-9]{8})?$/.test(factor.friendly_name||''));
+      if(pending.length)status.textContent='Replacing the unfinished Quiznexa setup…';
+      for(const factor of pending){
+        await supabase('/auth/v1/factors/'+encodeURIComponent(factor.id),{method:'DELETE'}).catch(()=>{});
+      }
+      const friendlyName='Quiznexa Teacher '+crypto.randomUUID().slice(0,8);
+      const enrollment=await supabase('/auth/v1/factors',{method:'POST',readBody:true,body:JSON.stringify({factor_type:'totp',friendly_name:friendlyName})});
       if(!panel.isConnected)return;
       if(!enrollment?.id||!enrollment.totp?.secret)throw Error('Could not start authenticator enrollment. Check the Supabase MFA provider setting.');
       panel.innerHTML='<div id="teacher-mfa-qr"></div><details><summary>Enter setup key manually</summary><p>Add a time-based account named Quiznexa Teacher.</p><code id="teacher-totp-secret"></code></details><form class="actions"><label>Authenticator code <input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required></label><button class="primary actions">Enable MFA</button><p role="status"></p></form>';
