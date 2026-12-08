@@ -574,7 +574,7 @@ async function studentProfileView() {
 
 
 const scanCardLabels = [
-  ['institution','College name',160], ['stream','Stream',100], ['cardId','College card ID',60],
+  ['institution','College name',160], ['stream','Stream',100], ['cardId','Student ID printed on card',60],
   ['bloodGroup','Blood group',12], ['address','Address',500], ['phone','Phone',36],
   ['session','Session',40], ['validThrough','Valid through',60],
 ];
@@ -876,6 +876,35 @@ function enhanceCardText(image, bounds, zoom) {
   return frame;
 }
 
+
+async function readPrintedStudentId(worker, image) {
+  const width=image.naturalWidth, height=image.naturalHeight;
+  const samples = [
+    [0.105,0.407,0.263,0.044,'7'],
+    [0.120,0.414,0.251,0.036,'8'],
+    [0.095,0.404,0.278,0.049,'7'],
+  ];
+  const votes=new Map();
+  try {
+    for (const [x,y,w,h,mode] of samples) {
+      const crop=enhanceCardText(image,[width*x,height*y,width*w,height*h],Math.min(5,1400/(width*w)));
+      try {
+        await worker.setParameters({tessedit_pageseg_mode:mode,tessedit_char_whitelist:'0123456789'});
+        const {data}=await worker.recognize(crop);
+        const value=data.text.replace(/\s+/g,'');
+        if (/^\d{7,15}$/.test(value)) votes.set(value,(votes.get(value)||0)+1);
+      } finally {
+        crop.width=crop.height=0;
+      }
+    }
+  } finally {
+    await worker.setParameters({tessedit_char_whitelist:''});
+  }
+  const ranked=[...votes].sort((a,b)=>b[1]-a[1]);
+  const [best,next]=ranked;
+  return best?.[1]>=2 && (!next || best[1]>next[1]) ? best[0] : '';
+}
+
 async function recognizeProfileCard(card, student) {
   const image = new Image();
   image.src = card;
@@ -921,6 +950,7 @@ async function recognizeProfileCard(card, student) {
     } finally {
       addressCrop.width = addressCrop.height = 0;
     }
+    if (!scanned.cardId) scanned.cardId = await readPrintedStudentId(worker,image).catch(()=>'');
     scanned.department = scanned.stream;
     return scanned;
   } finally {
@@ -1049,6 +1079,7 @@ function renderStudentProfile(panel, student, profile) {
       const notes = [];
       if (textResult.status === 'rejected') notes.push('Card text could not be read.');
       else if (!scanned.dob || !scanned.address) notes.push('Check or enter any blank date of birth and address fields.');
+      if (!scanned.cardId) notes.push('Student ID could not be read confidently. Rescan without glare or enter the printed ID.');
       if (portrait.status === 'rejected') notes.push('Check the portrait crop and adjust it if needed.');
       status.textContent = notes.length ? notes.join(' ') : 'Check the cropped portrait and detected details before submitting.';
     } catch (error) {
