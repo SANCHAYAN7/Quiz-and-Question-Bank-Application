@@ -1,4 +1,5 @@
 <!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Quiznexa</title>
+<meta name="quiznexa-turnstile-site-key" content="">
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2240%22%20height%3D%2240%22%20viewBox%3D%220%200%2040%2040%22%3E%3Cdefs%3E%3ClinearGradient%20id%3D%22g%22%20x2%3D%221%22%20y2%3D%221%22%20gradientUnits%3D%22objectBoundingBox%22%3E%3Cstop%20stop-color%3D%22%23526dff%22%2F%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22%232839b5%22%2F%3E%3C%2FlinearGradient%3E%3C%2Fdefs%3E%3Crect%20width%3D%2240%22%20height%3D%2240%22%20rx%3D%2211%22%20fill%3D%22url(%23g)%22%2F%3E%3Ccircle%20cx%3D%2218.5%22%20cy%3D%2218.5%22%20r%3D%229%22%20fill%3D%22none%22%20stroke%3D%22white%22%20stroke-width%3D%223.5%22%2F%3E%3Cpath%20d%3D%22m22%2022%208%208%22%20stroke%3D%22%23b8f5dd%22%20stroke-width%3D%223.5%22%20stroke-linecap%3D%22round%22%2F%3E%3C%2Fsvg%3E">
 <style>
 :root{
@@ -229,13 +230,72 @@ async function load() {
   }
 }
 
+let loginCaptchaScript;
+
+function loadLoginCaptcha() {
+  if (window.turnstile?.render) return Promise.resolve(window.turnstile);
+  loginCaptchaScript ??= new Promise((resolve,reject) => {
+    const script = document.createElement('script');
+    script.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
+    script.async = true;
+    script.onload = () => {
+      if (window.turnstile?.render) resolve(window.turnstile);
+      else {
+        script.remove();
+        reject(Error('Could not load the CAPTCHA. Reopen sign in to retry.'));
+      }
+    };
+    script.onerror = () => {
+      script.remove();
+      reject(Error('Could not load the CAPTCHA. Reopen sign in to retry.'));
+    };
+    document.head.append(script);
+  }).catch(error => {
+    loginCaptchaScript = null;
+    throw error;
+  });
+  return loginCaptchaScript;
+}
+
 function signInView() {
-  main.innerHTML = '<section class="card"><h1>Sign in to Quiznexa</h1><p>Students use their name-and-roll ID and assigned password. Teachers use their verified account.</p><form class="actions" id="sign-in"><label>Email <input name="email" type="email" autocomplete="email" required></label><label>Password <input name="password" type="password" autocomplete="current-password" minlength="6" required></label><div class="row actions"><button class="primary">Sign in</button><button type="button" id="forgot-password">Request password reset</button></div><p class="actions" id="auth-status" role="status"></p></form></section>';
+  main.innerHTML = '<section class="card"><h1>Sign in to Quiznexa</h1><p>Students use their name-and-roll ID and assigned password. Teachers use their verified account.</p><form class="actions" id="sign-in"><label>Email <input name="email" type="email" autocomplete="email" required></label><label>Password <input name="password" type="password" autocomplete="current-password" minlength="6" required></label><div class="actions" id="login-captcha" hidden></div><div class="row actions"><button class="primary">Sign in</button><button type="button" id="forgot-password">Request password reset</button></div><p class="actions" id="auth-status" role="status"></p></form></section>';
   document.querySelector('#forgot-password').onclick = () => route('Password reset');
-  document.querySelector('#sign-in').onsubmit = async event => {
+  const loginForm = document.querySelector('#sign-in');
+  const captcha = loginForm.querySelector('#login-captcha');
+  const siteKey = document.querySelector('meta[name="quiznexa-turnstile-site-key"]').content.trim();
+  let widget;
+  let widgetId;
+  let captchaToken;
+  if (siteKey) {
+    captcha.hidden = false;
+    void loadLoginCaptcha().then(api => {
+      if (!captcha.isConnected) return;
+      widget = api;
+      widgetId = widget.render(captcha, {
+        sitekey: siteKey,
+        action: 'login',
+        callback: token => {captchaToken = token;},
+        'expired-callback': () => {captchaToken = null;},
+        'error-callback': () => {captchaToken = null; return false;},
+      });
+    }).catch(error => {
+      if (loginForm.isConnected) loginForm.querySelector('#auth-status').textContent = error.message;
+    });
+    const observer = new MutationObserver(() => {
+      if (captcha.isConnected) return;
+      observer.disconnect();
+      if (widgetId != null) widget.remove(widgetId);
+    });
+    observer.observe(main,{childList:true});
+  }
+  loginForm.onsubmit = async event => {
     event.preventDefault();
     const form = event.currentTarget;
     const status = document.querySelector('#auth-status');
+    if (siteKey && !captchaToken) {
+      status.textContent = 'Complete the CAPTCHA before signing in.';
+      return;
+    }
     const fields = new FormData(form);
     const buttons = [...form.querySelectorAll('button')];
     buttons.forEach(button => button.disabled = true);
@@ -245,7 +305,9 @@ function signInView() {
       const path = '/auth/v1/token?grant_type=password';
       const account = await supabase(path, {
         method: 'POST', readBody: true,
-        body: JSON.stringify({email, password: fields.get('password')}),
+        body: JSON.stringify({email,password:fields.get('password'),
+          ...(captchaToken ? {gotrue_meta_security:{captcha_token:captchaToken}} : {}),
+        }),
       }, null);
       if (!account?.access_token) {
         status.textContent = 'Could not sign in. Check your email and password.';
@@ -260,6 +322,10 @@ function signInView() {
     } catch (error) {
       status.textContent = error.message;
     } finally {
+      if (siteKey && form.isConnected && widgetId != null) {
+        captchaToken = null;
+        widget.reset(widgetId);
+      }
       buttons.forEach(button => button.disabled = false);
     }
   };
