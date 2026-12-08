@@ -795,49 +795,55 @@ function cardDateOfBirth(text) {
 
 function readCardFields(text, student) {
   const lines = text.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
-  const readLabel = label => {
-    const pattern = new RegExp('^(?:' + label + ')\\b\\.?\\s*[:.–—-]?\\s*(.*)$', 'i');
-    for (let index = 0; index < lines.length; index++) {
-      const match = lines[index].match(pattern);
+  const boundary = /\b(?:(?:student\s+)?name|(?:makaut\s+|university\s+)?roll(?:\s+(?:no|number))?|(?:college\s+)?(?:card|student)\s+id|date\s+of\s+birth|birth\s+date|d\s*\.?\s*o\s*\.?\s*b|addr(?:ess|e[s5]s|esss)|phone(?:\s+no)?|mobile|contact|blood\s+(?:group|gr)|(?:academic\s+)?session|valid\s+(?:upto|up\s+to|until|through)|department|stream|course|branch|programme|program|semester|sem|section)\b\.?\s*[:.–—-]?/i;
+  const dateLike = /\b(?:\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{1,2}\s*[-/. ]\s*(?:\d{1,2}|[a-z]{3,9})\s*[-/. ]\s*\d{2,4})\b/i;
+  const readLabel = (label, valid, nextLine = false) => {
+    const labelAtStart = new RegExp('^(?:' + label + ')\\b\\.?\\s*[:.–—-]?\\s*(.*)$','i');
+    for (let i=0;i<lines.length;i++) {
+      const match = lines[i].match(labelAtStart);
       if (!match) continue;
-      const value = match[1].trim() || lines[index + 1] || '';
-      if (value && value.length <= 80 && !/^(?:name|roll|dob|department|semester|section)\s*:/i.test(value)) return value;
+      const raw = match[1].trim() || (nextLine ? lines[i+1] || '' : '');
+      const end = raw.search(boundary);
+      const value = (end < 0 ? raw : raw.slice(0,end)).trim();
+      if (value && value.length <= 80 && valid(value)) return value;
     }
     return '';
   };
   const readAddress = () => {
     const start = lines.findIndex(line => /\baddr(?:ess|e[s5]s|esss)\b/i.test(line));
     if (start < 0) return '';
-    const nextField = /\b(?:phone|mobile|contact|session|valid\s+(?:up|until|through)|roll|blood|date of birth|dob)\b\s*[:.\-–—]?/i;
     const initial = lines[start].replace(/^.*?\baddr(?:ess|e[s5]s|esss)\b\s*[:.–—-]?\s*/i,'');
     const chunks = [];
     for (const line of [initial,...lines.slice(start+1,start+4)]) {
-      const boundary = line.search(nextField);
-      const value = (boundary < 0 ? line : line.slice(0,boundary)).trim();
-      if (value) chunks.push(value);
-      if (boundary >= 0) break;
+      const end = line.search(boundary);
+      const value = (end < 0 ? line : line.slice(0,end)).trim();
+      if (value && /[a-z]{2}/i.test(value) && !dateLike.test(value)) chunks.push(value);
+      if (end >= 0) break;
     }
     return chunks.join(' ').slice(0,500);
   };
   const words = ' ' + idWords(text) + ' ';
-  const name = matchIdCardName(text, [student.full_name || '']) || readLabel('(?:student\\s+)?name');
+  const name = matchIdCardName(text,[student.full_name || '']) ||
+    readLabel('(?:student\\s+)?name',value=>/^[\p{L}][\p{L} .'-]{1,79}$/u.test(value),true);
   const roll = (student.makaut_roll && words.includes(' ' + idWords(String(student.makaut_roll)) + ' ') ? student.makaut_roll : '') ||
-    readLabel('(?:MAKAUT\\s+|university\\s+)?roll(?:\\s+(?:no|number))?');
+    readLabel('(?:MAKAUT\\s+|university\\s+)?roll(?:\\s+(?:no|number))?',value=>/^\d{1,20}$/.test(value));
+  const stream = readLabel('(?:stream|department|course|branch|programme|program)',value=>
+    /[a-z]{2,}/i.test(value) && !dateLike.test(value) && !/\b\d{5,}\b/.test(value));
   return {
     name, roll, dob: cardDateOfBirth(text),
-    institution: lines.find(line => /(?:institute|college|university)/i.test(line) && !/^(?:card|student)\s+(?:id|name)/i.test(line)) || '',
-    stream: readLabel('(?:stream|department|course|branch|programme|program)'),
-    cardId: readLabel('(?:college\\s+)?(?:student\\s+id|card\\s+id|id\\s+(?:no|number))'),
-    bloodGroup: readLabel('blood\\s+(?:group|gr)').match(/(?:AB|A|B|O)\s*[+−-]/i)?.[0]?.toUpperCase().replace(/\s+/g,'').replace('−','-') || '',
+    institution: lines.find(line=>/\b(?:institute|college|university)\b/i.test(line) && !boundary.test(line) && !dateLike.test(line)) || '',
+    stream,
+    cardId: readLabel('(?:college\\s+)?(?:student\\s+id|card\\s+id|id\\s+(?:no|number))',value=>/^(?=.*\d)[A-Z0-9-]{4,30}$/i.test(value)),
+    bloodGroup: readLabel('blood\\s+(?:group|gr)',value=>/^(?:AB|A|B|O)\s*[+−-]$/i.test(value),true).toUpperCase().replace(/\s+/g,'').replace('−','-'),
     address: readAddress(),
-    phone: readLabel('(?:phone(?:\\s+no)?|mobile|contact)').match(/(?:\+91[ -]?)?[6-9][\d -]{8,14}\d/)?.[0]?.trim() || '',
-    session: readLabel('(?:session|academic\\s+session)'),
-    validThrough: readLabel('valid\\s+(?:upto|up\\s+to|through|until)'),
-    department: readLabel('(?:stream|department|course|branch|programme|program)'),
-    semester: readLabel('(?:semester|sem)'), section: readLabel('section'),
+    phone: readLabel('(?:phone(?:\\s+no)?|mobile|contact)',value=>/^(?:\+91[ -]?)?[6-9](?:[ -]?\d){9}$/.test(value)),
+    session: readLabel('(?:session|academic\\s+session)',value=>/^(?:19|20)\d{2}\s*[-–/]\s*(?:(?:19|20)\d{2}|\d{2})$/.test(value)),
+    validThrough: readLabel('valid\\s+(?:upto|up\\s+to|through|until)',value=>/\b(?:19|20)\d{2}\b/.test(value) && !/[+@]/.test(value)),
+    department: stream,
+    semester: readLabel('(?:semester|sem)',value=>/^(?:[1-9]|1[0-2]|I{1,3}|IV|VI{0,3}|IX|XI{0,2})(?:st|nd|rd|th)?$/i.test(value)),
+    section: readLabel('section',value=>/^[A-Z0-9]{1,4}$/i.test(value)),
   };
 }
-
 
 function enhanceCardText(image, bounds, zoom) {
   const [x,y,width,height] = bounds;
@@ -915,6 +921,7 @@ async function recognizeProfileCard(card, student) {
     } finally {
       addressCrop.width = addressCrop.height = 0;
     }
+    scanned.department = scanned.stream;
     return scanned;
   } finally {
     lower.width = lower.height = 0;
