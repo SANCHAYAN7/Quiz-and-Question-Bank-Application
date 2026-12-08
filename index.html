@@ -5,6 +5,7 @@
 .id-scan-dialog{max-width:min(620px,94vw);border:0;border-radius:14px;padding:22px}.id-scan-dialog video{display:block;width:100%;max-height:52vh;background:#111;border-radius:8px;margin-top:12px}
 .college-card-frame{position:relative}.college-card-frame span{position:absolute;border:3px solid #4ade80;box-sizing:border-box;border-radius:10px;pointer-events:none}
 .camera-options[hidden],.camera-options [hidden]{display:none}.camera-options label{display:flex;align-items:center;gap:8px}.camera-options input[type=range]{width:120px}
+.college-card-frame span.scanning-line::after{content:'';position:absolute;left:0;right:0;top:0;height:3px;background:#4ade80;box-shadow:0 0 9px #4ade80;animation:quiz-card-sweep 2.1s linear forwards}@keyframes quiz-card-sweep{to{top:calc(100% - 3px)}}@media(prefers-reduced-motion:reduce){.college-card-frame span.scanning-line::after{animation:none;top:50%}}
 </style>
 <header><div><div class="brand"><span class="mark">◈</span>Quiz Studio</div><nav aria-label="Workspace"></nav></div></header>
 <main id="main"></main><dialog id="editor"></dialog>
@@ -896,36 +897,26 @@ async function sharperRearPhoto(video, preview, bounds) {
 
 function captureProfileCard() {
   const audio = openScannerAudio();
-  const shots = {};
-  const stages = [
-    {key:'card', title:'Whole ID card', instruction:'Fit all four card edges in the green frame.', aspect:0.65},
-    {key:'identity', title:'Name and Student ID', instruction:'Move the card closer. Fill this frame with the printed name and the Student ID beside the portrait.', aspect:1.65},
-    {key:'details', title:'DOB, address and phone', instruction:'Move the lower part of the card into the frame. Keep the DOB, address, phone and session lines visible.', aspect:1.78},
-  ];
-  let stageIndex=0;
-  let nextReadyAt=0;
   const modal = document.createElement('dialog');
   modal.className = 'id-scan-dialog';
   modal.setAttribute('aria-labelledby','profile-card-camera-title');
   modal.innerHTML = `<h2 id="profile-card-camera-title">Live ID card camera</h2>
-    <p id="card-scan-instruction"></p>
+    <p>Keep the whole card inside the green frame. Hold it steady and tilt it slightly if you see glare.</p>
     <div class="college-card-frame"><video autoplay muted playsinline aria-label="Live college ID camera"></video><span aria-hidden="true"></span></div>
-    <div class="row actions"><button type="button" class="primary" disabled>Capture ID card</button>
+    <div class="row actions"><button type="button" class="primary" disabled>Scan ID card</button>
     <button type="button" data-switch-camera>Use back camera</button><button type="button" data-cancel>Cancel</button></div><p role="status">Starting camera…</p>`;
   document.body.append(modal);
   const video = modal.querySelector('video');
   const capture = modal.querySelector('button.primary');
   const guide = modal.querySelector('.college-card-frame span');
-  const guideTitle = modal.querySelector('#profile-card-camera-title');
-  const instruction = modal.querySelector('#card-scan-instruction');
   const cardBounds = (width,height) => {
-    const aspect = stages[stageIndex].aspect;
-    const heightInFrame = Math.min(height * (stageIndex === 0 ? 0.92 : 0.70), width * 0.88 / aspect);
+    const aspect = 0.65;
+    const heightInFrame = Math.min(height * 0.94, width * 0.90 / aspect);
     const widthInFrame = heightInFrame * aspect;
     return [(width-widthInFrame)/2, (height-heightInFrame)/2, widthInFrame, heightInFrame];
   };
   function positionGuide() {
-    if (!stages[stageIndex] || !video.videoWidth || !video.clientWidth) return;
+    if (!video.videoWidth || !video.clientWidth) return;
     const fit = Math.min(video.clientWidth/video.videoWidth, video.clientHeight/video.videoHeight);
     const [x,y,width,height] = cardBounds(video.videoWidth, video.videoHeight);
     Object.assign(guide.style, {
@@ -936,15 +927,10 @@ function captureProfileCard() {
   }
   video.addEventListener('resize', positionGuide);
   const status = modal.querySelector('[role="status"]');
-  function showStage() {
-    const stage = stages[stageIndex];
-    guideTitle.textContent = (stageIndex+1) + ' of ' + stages.length + ' · ' + stage.title;
-    instruction.textContent = stage.instruction + ' Hold still for auto-capture.';
-    positionGuide();
-  }
-  showStage();
   return new Promise(resolve => {
-    let closed = false, timer, previousFrame, steadySince = 0, focusBeep = false, takingPhoto = false;
+    let closed=false, timer, previousFrame, steadySince=0, focusBeep=false, takingPhoto=false;
+    let sweepStarted=0, result=null, nextFrame=0;
+    let bestCard, bestId, bestDetails;
     const sample = document.createElement('canvas');
     sample.width = 108;
     sample.height = 152;
@@ -954,52 +940,84 @@ function captureProfileCard() {
       clearInterval(timer);
       modal.remove();
       if (audio) setTimeout(()=>void audio.close().catch(()=>{}),200);
-      resolve(stageIndex === stages.length ? shots : null);
+      resolve(result);
     }, {once:true});
     modal.querySelector('[data-cancel]').onclick = () => modal.close();
-    capture.onclick = async () => {
+    function encode(frame, limit=850000) {
+      for(const quality of [0.95,0.88,0.78,0.66,0.53]){
+        const data=frame.toDataURL('image/jpeg',quality);
+        if(data.length<=limit)return data;
+      }
+      return '';
+    }
+
+    function scoreArea(frame,left,top,width,height) {
+      const ctx=context;
+      ctx.drawImage(frame,frame.width*left,frame.height*top,frame.width*width,frame.height*height,0,0,sample.width,sample.height);
+      const data=ctx.getImageData(0,0,sample.width,sample.height).data;
+      let score=0, glare=0;
+      for(let y=1;y<sample.height;y++)for(let x=1;x<sample.width;x++){
+        const point=(y*sample.width+x)*4;
+        score+=Math.abs(data[point]-data[point-4])+Math.abs(data[point]-data[point-sample.width*4]);
+        if(data[point]>248 && data[point+1]>248 && data[point+2]>248)glare++;
+      }
+      return (score-glare*13)/(sample.width*sample.height);
+    }
+
+    function rememberFrame(frame) {
+      const areas=[
+        [bestCard,[0.05,0.12,0.90,0.77]],
+        [bestId,[0.08,0.40,0.30,0.060]],
+        [bestDetails,[0.08,0.60,0.83,0.29]],
+      ];
+      const scores=areas.map(([current,area])=>({current,score:scoreArea(frame,...area)}));
+      [bestCard,bestId,bestDetails]=scores.map(({current,score})=>!current||score>current.score?{frame,score}:current);
+    }
+
+    async function finishCapture() {
       if (!video.videoWidth || takingPhoto || capture.disabled) return;
       takingPhoto=true;
       capture.disabled=true;
       const switchButton=modal.querySelector('[data-switch-camera]');
       switchButton.disabled=true;
-      status.textContent='Taking the ID photo…';
+      status.textContent='Finishing ID scan…';
       try {
         const bounds=cardBounds(video.videoWidth,video.videoHeight);
-        const preview=cardCanvas(video,...bounds);
+        const preview=bestCard?.frame || cardCanvas(video,...bounds);
         const frame=await sharperRearPhoto(video,preview,bounds);
-        if (closed) return;
-        let image;
-        for (const quality of [0.94,0.86,0.75,0.64,0.52]) {
-          image=frame.toDataURL('image/jpeg',quality);
-          if (image.length<=850000) break;
-        }
-        if (!image || image.length>850000) {
-          image=null;
-          status.textContent='The capture is too large. Hold the card steady and try again.';
+        if(closed)return;
+        const card=encode(frame);
+        if(!card) {
+          status.textContent='The scan is too large. Hold the card steady and try again.';
           return;
         }
-        shots[stages[stageIndex].key]=image;
+        const idSource=bestId?.frame||frame;
+        const detailsSource=bestDetails?.frame||frame;
+        const crop=(source,l,t,w,h)=>cardCanvas(source,source.width*l,source.height*t,source.width*w,source.height*h);
+        result={
+          card,
+          idCard:encode(idSource),
+          identity:encode(crop(idSource,0.07,0.34,0.86,0.27)),
+          details:encode(crop(detailsSource,0.06,0.59,0.87,0.30)),
+        };
         scannerSound(audio,true);
-        stageIndex++;
-        if (stageIndex === stages.length) {
-          clearInterval(timer);
-          modal.close();
-        } else {
-          nextReadyAt=performance.now()+1700;
-          previousFrame=null;
-          showStage();
-          setStatus('Move to the next area of the card.');
-        }
+        clearInterval(timer);
+        modal.close();
       } catch {
-        if (!closed) status.textContent='Could not take the photo. Hold the card steady and try again.';
+        if(!closed)status.textContent='Could not finish the scan. Try again.';
       } finally {
         takingPhoto=false;
         steadySince=0;
         focusBeep=false;
-        if(!closed){capture.disabled=false;switchButton.disabled=false;}
+        sweepStarted=0;
+        if(!closed){
+          guide.classList.remove('scanning-line');
+          capture.disabled=false;
+          switchButton.disabled=false;
+        }
       }
-    };
+    }
+    capture.onclick=()=>{void finishCapture();};
     function inspectFrame() {
       if (closed || takingPhoto || document.hidden || video.readyState < 2 || !video.videoWidth) {
         steadySince = 0;
@@ -1019,22 +1037,34 @@ function captureProfileCard() {
       const quality=cameraCardQuality(gray,sample.width,sample.height,previousFrame);
       previousFrame=gray;
       const now=performance.now();
-      if (now<nextReadyAt) return;
-      const framed=stageIndex!==0 || quality.framed;
-      if (framed && quality.lit && quality.sharp && quality.steady) {
+      if (sweepStarted) {
+        if (quality.framed && quality.lit && quality.sharp && quality.steady && now>=nextFrame) {
+          rememberFrame(cardCanvas(video,x,y,width,height));
+          nextFrame=now+300;
+        }
+        if (now-sweepStarted>=2100) void finishCapture();
+        return;
+      }
+      if (quality.framed && quality.lit && quality.sharp && quality.steady) {
         if (!steadySince) steadySince=now;
-        setStatus('Hold still. Capturing automatically…');
-        if (!focusBeep && now-steadySince >= 340) {
+        setStatus('Hold still while the scanner focuses…');
+        if (!focusBeep && now-steadySince>=340) {
           focusBeep=true;
           scannerSound(audio,false);
         }
-        if (now-steadySince >= 1050) capture.click();
+        if(now-steadySince>=700) {
+          rememberFrame(cardCanvas(video,x,y,width,height));
+          sweepStarted=now;
+          nextFrame=now+300;
+          guide.classList.add('scanning-line');
+          setStatus('Scanning the card from top to bottom…');
+        }
       } else {
         steadySince=0;
         focusBeep=false;
-        setStatus(!quality.lit ? 'Use even lighting and avoid glare.' : !framed ?
+        setStatus(!quality.lit ? 'Use even lighting and avoid glare.' : !quality.framed ?
           'Align all four card edges with the green frame.' : !quality.sharp ?
-          'Move the card slightly farther away and hold still until the text is sharp.' : 'Hold the card still.');
+          'Move the card slightly farther away until the text is sharp.' : 'Hold the card still.');
       }
     }
     function setStatus(message) {
@@ -1043,13 +1073,16 @@ function captureProfileCard() {
     modal.showModal();
     attachIdCamera(modal,video,capture,status,1920,()=>{
       positionGuide();
-      status.textContent = stages[stageIndex].instruction;
+      status.textContent = 'Fit the whole card in the green frame for one continuous scan.';
       if (context) timer = setInterval(inspectFrame,170);
     },()=>{
       clearInterval(timer);
       previousFrame = null;
       steadySince = 0;
       focusBeep = false;
+      sweepStarted = 0;
+      bestCard=bestId=bestDetails=undefined;
+      guide.classList.remove('scanning-line');
     });
   });
 }
@@ -1245,7 +1278,14 @@ async function recognizeProfileCard(card, student, closeups = {}) {
     } finally {
       addressCrop.width = addressCrop.height = 0;
     }
-    if (!scanned.cardId) scanned.cardId = await readPrintedStudentId(worker,image).catch(()=>'');
+    if (!scanned.cardId) {
+      const numberImage = closeups.idCard ? new Image() : image;
+      if (closeups.idCard) numberImage.src=closeups.idCard;
+      scanned.cardId = await (async()=>{
+        if(closeups.idCard) await numberImage.decode();
+        return readPrintedStudentId(worker,numberImage);
+      })().catch(()=>'');
+    }
 
     async function readCloseup(source) {
       if (!source) return [];
@@ -1356,7 +1396,7 @@ function renderStudentProfile(panel, student, profile) {
     <div class="profile-images"></div>
     ${editable ? `<form id="my-profile-form" class="actions">
       <h2>Scan your college ID card</h2>
-      <p>Scan the whole card, then the name and ID, then the lower details up close. Review the fields before submitting.</p>
+      <p>Fit the whole card in the frame once. The scanner reads the portrait, Student ID and lower details in one pass. Review the fields before submitting.</p>
       <button type="button" id="scan-profile-card">Open live ID camera</button>
       <div id="scanned-card-details" class="actions"></div>
       <button type="button" id="manual-profile-portrait" hidden>Crop portrait manually</button>
