@@ -71,7 +71,7 @@ async function load() {
       sessionStorage.removeItem('quiznexa-session');
       return;
     }
-    questions = await supabase(examQuestionPath);
+    questions = teacher ? await supabase(examQuestionPath) : (await examAction('exam-catalog',{})).questions;
     if (teacher) {
       for (let offset = 0; ; offset += 200) {
         const batch = await supabase('/rest/v1/quiz_results?select=id,student_id,subject,score,total,created&order=id.desc&limit=200&offset=' + offset);
