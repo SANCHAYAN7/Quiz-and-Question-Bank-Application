@@ -3,6 +3,7 @@
 *{box-sizing:border-box}body{margin:0;background:#eef1ed;color:#192e2b;font:16px/1.5 "Segoe UI",Arial,sans-serif}header{background:#172f2c;color:white}header>div,main{max-width:1100px;margin:auto;padding:0 28px}header>div{min-height:72px;display:flex;align-items:center;justify-content:space-between;gap:15px}.brand{font: bold 23px Georgia,serif}.mark{color:#ddf49e;margin-right:9px}nav{display:flex;gap:5px}button,.button{cursor:pointer;font:inherit;font-weight:600;border:1px solid #c4d0c9;background:white;color:#183a32;border-radius:10px;padding:9px 16px;text-decoration:none}nav button{border:0;color:#dbe8df;background:none}nav button[aria-current=true]{background:#345048;color:white}button:hover,.button:hover{filter:brightness(.93)}:focus-visible{outline:3px solid #dc8b2e;outline-offset:3px}main{padding-top:36px;padding-bottom:48px}.hero{background:#24483d;color:white;border-radius:24px;padding:36px 40px;position:relative;overflow:hidden;isolation:isolate}.hero:after{content:"";position:absolute;inset:0 -12% 0 46%;background:repeating-radial-gradient(ellipse at 90% 110%,transparent 0 17px,#9dc58d55 18px 19px,transparent 20px 31px);z-index:-1;transform:skewX(-16deg)}h1,h2,h3,p{margin:0}h1,h2{font-family:Georgia,serif;font-weight:500;line-height:1.12}h1{font-size:clamp(36px,5vw,58px);letter-spacing:-1.8px}h2{font-size:29px;margin-bottom:16px}.hero p{margin:10px 0 23px;color:#e2ecdc}.primary{background:#daeeb1;border-color:#daeeb1}.row,.toolbar{display:flex;align-items:center;gap:12px;flex-wrap:wrap}.spread{justify-content:space-between}.stats,.columns{display:grid;gap:16px;margin:20px 0}.stats{grid-template-columns:repeat(3,1fr)}.columns{grid-template-columns:1.35fr 1fr}.card,.stat{background:#fff;border:1px solid #d6ded6;border-radius:18px;padding:24px}.stat b{display:block;font:36px Georgia,serif;color:#284d3f}.muted,small{color:#51665e}.item{padding:13px 0;border-bottom:1px solid #e1e7df}.item:last-child{border:0}.tag{display:inline-block;background:#e8efdf;border-radius:20px;padding:3px 10px;font-size:13px;font-weight:600}.line{height:6px;background:#e4eadf;border-radius:6px;overflow:hidden;margin:10px 0}.line i{display:block;height:100%;background:#668b50}.toolbar{margin:18px 0}input,select,textarea{font:inherit;color:inherit;background:#fff;border:1px solid #bbc9bf;border-radius:8px;padding:10px;width:100%}label{display:block;font-weight:600;margin:13px 0 4px}.toolbar input{max-width:390px}.question{margin-top:14px}.narrow{max-width:720px;margin:20px auto}.option{display:block;text-align:left;width:100%;margin:10px 0;padding:14px}.option[aria-pressed=true]{background:#e5f1d3;border-color:#587d43}.option b{display:inline-block;width:32px}.actions{margin-top:20px}.err{color:#963512}.clock{font-variant-numeric:tabular-nums}.chart{height:105px;display:flex;align-items:flex-end;gap:10px;margin:20px 0}.bar{background:#638656;width:44px;text-align:center;border-radius:5px 5px 0 0;position:relative}.bar small{position:absolute;bottom:100%;left:2px}.tablewrap{overflow:auto}table{width:100%;border-collapse:collapse;text-align:left}th,td{padding:12px;border-bottom:1px solid #dae2d8}dialog{border:1px solid #c0cdbf;border-radius:18px;padding:24px;width:min(540px,94vw);max-height:90vh;color:inherit}dialog::backdrop{background:#122c2580}@media(max-width:680px){header>div{flex-wrap:wrap;padding:12px 16px}main{padding:20px 14px}.columns{grid-template-columns:1fr}.stats{gap:6px}.stat{padding:12px}.stat b{font-size:27px}.hero,.card{padding:20px}nav button{padding:6px 9px}}
 .presence-online{color:#15803d;font-weight:700}.profile-details,.profile-form-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr));gap:12px;margin-block:16px}.profile-details dt{color:#475569;font-size:.85rem}.profile-details dd{margin:2px 0 0;overflow-wrap:anywhere}.profile-images{display:flex;flex-wrap:wrap;gap:16px;margin-block:12px}.profile-images figure{margin:0;max-width:100%}.profile-images img{display:block;max-width:min(100%,420px);max-height:340px;object-fit:contain;border-radius:8px}.profile-images figcaption{margin-top:4px}#profile-review:empty,.profile-images:empty{display:none}
 .id-scan-dialog{max-width:min(620px,94vw);border:0;border-radius:14px;padding:22px}.id-scan-dialog video{display:block;width:100%;max-height:52vh;background:#111;border-radius:8px;margin-top:12px}
+.college-card-frame{position:relative}.college-card-frame span{position:absolute;border:3px solid #4ade80;box-sizing:border-box;border-radius:10px;pointer-events:none}
 </style>
 <header><div><div class="brand"><span class="mark">◈</span>Quiz Studio</div><nav aria-label="Workspace"></nav></div></header>
 <main id="main"></main><dialog id="editor"></dialog>
@@ -523,7 +524,8 @@ function profileDetails(student, profile) {
     ['MAKAUT roll', student.makaut_roll], ['College email', student.college_email],
     ['Department', profile.department], ['Semester', profile.semester], ['Section', profile.section],
     ['Date of birth', profile.date_of_birth], ['Name read from ID', profile.scanned_name],
-    ['Roll read from ID', profile.scanned_roll], ['Date of birth read from ID', profile.scanned_date_of_birth], ['Address', profile.address], ['Student phone', profile.student_phone],
+    ['Roll read from ID', profile.scanned_roll], ['Date of birth read from ID', profile.scanned_date_of_birth],
+    ...scanCardLabels.filter(([key]) => profile.scanned_card_details?.[key]).map(([key,label]) => [label + ' read from ID', profile.scanned_card_details[key]]), ['Address', profile.address], ['Student phone', profile.student_phone],
     ['Father’s name', profile.father_name], ['Father’s phone', profile.father_phone],
     ['Guardian’s name', profile.guardian_name], ['Guardian’s phone', profile.guardian_phone],
   ];
@@ -570,18 +572,61 @@ async function studentProfileView() {
 }
 
 
+
+const scanCardLabels = [
+  ['institution','College name',160], ['stream','Stream',100], ['cardId','College card ID',60],
+  ['bloodGroup','Blood group',12], ['address','Address',500], ['phone','Phone',36],
+  ['session','Session',40], ['validThrough','Valid through',60],
+];
+function paintCardDetails(element, values) {
+  const fields = [['name','Name read from card',160], ['roll','Roll read from card',40], ...scanCardLabels];
+  element.innerHTML = `<h3>Details read from the card</h3><div class="profile-form-fields">${fields.map(([key,label,max]) =>
+    `<label>${label} <input name="scan_${key}" value="${esc(values[key] || '')}" maxlength="${max}"></label>`
+  ).join('')}<label>Date of birth <input name="scan_dob" type="date" value="${esc(values.dob || '')}"></label></div>`;
+}
+async function cropSampleCardPortrait(source) {
+  const image = new Image();
+  image.src = source;
+  await image.decode();
+  const frame = document.createElement('canvas');
+  frame.width = 245;
+  frame.height = 300;
+  frame.getContext('2d').drawImage(image,
+    image.naturalWidth*0.34, image.naturalHeight*0.26,
+    image.naturalWidth*0.35, image.naturalHeight*0.28,
+    0,0,frame.width,frame.height);
+  return frame.toDataURL('image/jpeg',0.78);
+}
+
 function captureProfileCard() {
   const modal = document.createElement('dialog');
   modal.className = 'id-scan-dialog';
   modal.setAttribute('aria-labelledby','profile-card-camera-title');
   modal.innerHTML = `<h2 id="profile-card-camera-title">Live ID card camera</h2>
-    <p>Hold the entire college ID card still in good light.</p>
-    <video autoplay muted playsinline aria-label="Live college ID camera"></video>
+    <p>Fit all four edges of your college ID inside the frame. Keep the printed portrait and text clear.</p>
+    <div class="college-card-frame"><video autoplay muted playsinline aria-label="Live college ID camera"></video><span aria-hidden="true"></span></div>
     <div class="row actions"><button type="button" class="primary" disabled>Capture ID card</button>
     <button type="button" data-cancel>Cancel</button></div><p role="status">Starting camera…</p>`;
   document.body.append(modal);
   const video = modal.querySelector('video');
   const capture = modal.querySelector('button.primary');
+  const guide = modal.querySelector('.college-card-frame span');
+  const cardBounds = (width,height) => {
+    const heightInFrame = Math.min(height * 0.92, width * 0.88 / 0.65);
+    const widthInFrame = heightInFrame * 0.65;
+    return [(width-widthInFrame)/2, (height-heightInFrame)/2, widthInFrame, heightInFrame];
+  };
+  function positionGuide() {
+    if (!video.videoWidth || !video.clientWidth) return;
+    const fit = Math.min(video.clientWidth/video.videoWidth, video.clientHeight/video.videoHeight);
+    const [x,y,width,height] = cardBounds(video.videoWidth, video.videoHeight);
+    Object.assign(guide.style, {
+      left:((video.clientWidth-video.videoWidth*fit)/2+x*fit)+'px',
+      top:((video.clientHeight-video.videoHeight*fit)/2+y*fit)+'px',
+      width:(width*fit)+'px', height:(height*fit)+'px',
+    });
+  }
+  video.addEventListener('resize', positionGuide);
   const status = modal.querySelector('[role="status"]');
   return new Promise(resolve => {
     let stream, image, closed = false;
@@ -595,10 +640,11 @@ function captureProfileCard() {
     capture.onclick = () => {
       if (!video.videoWidth) return;
       const frame = document.createElement('canvas');
-      const scale = Math.min(1, 1500 / Math.max(video.videoWidth, video.videoHeight));
-      frame.width = Math.round(video.videoWidth * scale);
-      frame.height = Math.round(video.videoHeight * scale);
-      frame.getContext('2d').drawImage(video, 0, 0, frame.width, frame.height);
+      const [x,y,width,height] = cardBounds(video.videoWidth,video.videoHeight);
+      const scale = Math.min(1,1500 / height);
+      frame.width = Math.round(width * scale);
+      frame.height = Math.round(height * scale);
+      frame.getContext('2d').drawImage(video,x,y,width,height,0,0,frame.width,frame.height);
       for (const quality of [0.9, 0.75, 0.6]) {
         image = frame.toDataURL('image/jpeg', quality);
         if (image.length <= 850000) break;
@@ -623,6 +669,7 @@ function captureProfileCard() {
         video.srcObject = camera;
         await video.play();
         if (!closed) {
+          positionGuide();
           status.textContent = 'Position the card so the portrait and text are both visible.';
           capture.disabled = false;
         }
@@ -679,13 +726,32 @@ function readCardFields(text, student) {
     }
     return '';
   };
+  const readAddress = () => {
+    const row = lines.findIndex(line => /^address\b/i.test(line));
+    if (row === -1) return '';
+    const address = [lines[row].replace(/^address\s*[:.–—-]?\s*/i,'')];
+    for (const line of lines.slice(row+1,row+4)) {
+      if (/^(?:phone|mobile|contact|session|valid|roll|blood)\b/i.test(line)) break;
+      if (line === lines[row+1] || /(?:dist\b|village|pin\b|p[. ]?o\b|p[. ]?s\b|w[. ]?b\b)/i.test(line)) address.push(line);
+      else break;
+    }
+    return address.filter(Boolean).join(' ').slice(0,500);
+  };
   const words = ' ' + idWords(text) + ' ';
   const name = matchIdCardName(text, [student.full_name || '']) || readLabel('(?:student\\s+)?name');
   const roll = [student.makaut_roll, student.class_roll].find(value => value && words.includes(' ' + idWords(String(value)) + ' ')) ||
     readLabel('(?:MAKAUT\\s+|university\\s+)?roll(?:\\s+(?:no|number))?');
   return {
     name, roll, dob: cardDateOfBirth(text),
-    department: readLabel('(?:department|course|branch|programme|program)'),
+    institution: lines.find(line => /(?:institute|college|university)/i.test(line) && !/^(?:card|student)\s+(?:id|name)/i.test(line)) || '',
+    stream: readLabel('(?:stream|department|course|branch|programme|program)'),
+    cardId: readLabel('(?:college\\s+)?(?:student\\s+id|card\\s+id|id\\s+(?:no|number))'),
+    bloodGroup: readLabel('blood\\s+(?:group|gr)').match(/(?:AB|A|B|O)\s*[+−-]/i)?.[0]?.toUpperCase().replace(/\s+/g,'').replace('−','-') || '',
+    address: readAddress(),
+    phone: readLabel('(?:phone(?:\\s+no)?|mobile|contact)'),
+    session: readLabel('(?:session|academic\\s+session)'),
+    validThrough: readLabel('valid\\s+(?:upto|up\\s+to|through|until)'),
+    department: readLabel('(?:stream|department|course|branch|programme|program)'),
     semester: readLabel('(?:semester|sem)'), section: readLabel('section'),
   };
 }
@@ -768,7 +834,7 @@ function renderStudentProfile(panel, student, profile) {
       </div>
       <button type="submit" class="primary actions">Submit for approval</button><p role="status"></p>
     </form>` : (profile.status === 'pending' ? '<p class="actions">Your teacher will review your ID card and details.</p>' : '')}
-    <button type="button" class="actions" onclick="route('Setup')">Start exam</button>`;
+    ${profile.submitted_at ? '<button type="button" class="actions" onclick="route(\'Setup\')">Start exam</button>' : '<p class="actions">Submit the live ID scan to unlock the exam.</p>'}`;
   profileImages(panel, profile);
   const form = panel.querySelector('#my-profile-form');
   if (!form) return;
@@ -807,20 +873,21 @@ function renderStudentProfile(panel, student, profile) {
       ]);
       if (!form.isConnected) return;
       if (portrait.status === 'fulfilled') profilePhoto = portrait.value;
+      else profilePhoto = await cropSampleCardPortrait(cardImage).catch(() => null);
+      if (!form.isConnected) return;
       manual.hidden = false;
       if (textResult.status === 'fulfilled') {
         const fields = textResult.value;
-        scanned = {name:fields.name, roll:String(fields.roll || ''), dob:fields.dob};
+        scanned = fields;
         for (const key of ['department','semester','section']) {
           if (fields[key]) form.elements.namedItem(key).value = fields[key];
         }
-        detected.innerHTML = '<p><strong>Card scan</strong></p><p>Name ' + esc(fields.name || 'Not read') +
-          ' · Roll ' + esc(fields.roll || 'Not read') + '</p><label>Date of birth read from card <input name="scannedDob" type="date" value="' + esc(fields.dob || '') + '"></label>';
       }
+      paintCardDetails(detected, scanned);
       profileImages(panel, {...profile, card_image:cardImage, profile_photo:profilePhoto});
       const notes = [];
       if (textResult.status === 'rejected') notes.push('Card text could not be read.');
-      if (!profilePhoto) notes.push('The portrait could not be cropped. Use Crop portrait manually or rescan with a clearer view.');
+      if (portrait.status === 'rejected') notes.push('Check the portrait crop and adjust it if needed.');
       status.textContent = notes.length ? notes.join(' ') : 'Check the cropped portrait and detected details before submitting.';
     } catch (error) {
       status.textContent = error.message || 'Could not capture the ID card.';
@@ -839,7 +906,8 @@ function renderStudentProfile(panel, student, profile) {
     save.disabled = true;
     status.textContent = 'Submitting for review…';
     try {
-      const submitted = await examAction('profile-submit', {cardImage, profilePhoto, department, semester, section, scanned:{...scanned,dob:form.elements.namedItem('scannedDob')?.value || scanned.dob || ''}});
+      const cardDetails = Object.fromEntries([...new FormData(form)].filter(([key]) => key.startsWith('scan_')).map(([key,value]) => [key.slice(5),value]));
+      const submitted = await examAction('profile-submit', {cardImage, profilePhoto, department, semester, section, scanned:cardDetails});
       if (panel.isConnected) renderStudentProfile(panel, student, submitted.profile);
     } catch (error) {
       status.textContent = error.message;
