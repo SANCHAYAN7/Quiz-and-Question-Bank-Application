@@ -810,6 +810,17 @@ async function recognizeProfileCard(card, student) {
     for (const field of ['dob','address','phone','stream','session','validThrough']) {
       if (detailFields[field]) scanned[field] = detailFields[field];
     }
+    if (!scanned.address || scanned.address.length < 25) {
+      const addressCrop = enhanceCardText(image,[width*0.10,height*0.67,width*0.76,height*0.069],Math.min(4,1900/(width*0.76)));
+      try {
+        await worker.setParameters({tessedit_pageseg_mode: '6'});
+        const addressScan = await worker.recognize(addressCrop);
+        const candidate = readCardFields(addressScan.data.text,student).address;
+        if (candidate.length > scanned.address.length) scanned.address = candidate;
+      } finally {
+        addressCrop.width = addressCrop.height = 0;
+      }
+    }
     return scanned;
   } finally {
     lower.width = lower.height = 0;
