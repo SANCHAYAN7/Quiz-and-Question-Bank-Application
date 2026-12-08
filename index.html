@@ -1251,9 +1251,9 @@ function readPrintedStudentId(worker,image) {
 function readPrintedBloodGroup(worker,image) {
   const samples=[
     [0.740,0.405,0.123,0.049,'7',0],
-    [0.765,0.415,0.080,0.035,'7',1],
-    [0.763,0.414,0.081,0.037,'10',2],
-    [0.740,0.405,0.123,0.049,'8',0],
+    [0.765,0.4153,0.075,0.0333,'7',1],
+    [0.765,0.4153,0.075,0.0333,'10',2],
+    [0.757,0.414,0.087,0.036,'7',0],
     [0.725,0.397,0.157,0.060,'11',1],
   ];
   return readSmallCardField(worker,image,samples,'ABO0+-',normalizePrintedBloodGroup);
