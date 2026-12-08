@@ -1,6 +1,7 @@
 <!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Quiz Studio</title>
 <style>
 *{box-sizing:border-box}body{margin:0;background:#eef1ed;color:#192e2b;font:16px/1.5 "Segoe UI",Arial,sans-serif}header{background:#172f2c;color:white}header>div,main{max-width:1100px;margin:auto;padding:0 28px}header>div{min-height:72px;display:flex;align-items:center;justify-content:space-between;gap:15px}.brand{font: bold 23px Georgia,serif}.mark{color:#ddf49e;margin-right:9px}nav{display:flex;gap:5px}button,.button{cursor:pointer;font:inherit;font-weight:600;border:1px solid #c4d0c9;background:white;color:#183a32;border-radius:10px;padding:9px 16px;text-decoration:none}nav button{border:0;color:#dbe8df;background:none}nav button[aria-current=true]{background:#345048;color:white}button:hover,.button:hover{filter:brightness(.93)}:focus-visible{outline:3px solid #dc8b2e;outline-offset:3px}main{padding-top:36px;padding-bottom:48px}.hero{background:#24483d;color:white;border-radius:24px;padding:36px 40px;position:relative;overflow:hidden;isolation:isolate}.hero:after{content:"";position:absolute;inset:0 -12% 0 46%;background:repeating-radial-gradient(ellipse at 90% 110%,transparent 0 17px,#9dc58d55 18px 19px,transparent 20px 31px);z-index:-1;transform:skewX(-16deg)}h1,h2,h3,p{margin:0}h1,h2{font-family:Georgia,serif;font-weight:500;line-height:1.12}h1{font-size:clamp(36px,5vw,58px);letter-spacing:-1.8px}h2{font-size:29px;margin-bottom:16px}.hero p{margin:10px 0 23px;color:#e2ecdc}.primary{background:#daeeb1;border-color:#daeeb1}.row,.toolbar{display:flex;align-items:center;gap:12px;flex-wrap:wrap}.spread{justify-content:space-between}.stats,.columns{display:grid;gap:16px;margin:20px 0}.stats{grid-template-columns:repeat(3,1fr)}.columns{grid-template-columns:1.35fr 1fr}.card,.stat{background:#fff;border:1px solid #d6ded6;border-radius:18px;padding:24px}.stat b{display:block;font:36px Georgia,serif;color:#284d3f}.muted,small{color:#51665e}.item{padding:13px 0;border-bottom:1px solid #e1e7df}.item:last-child{border:0}.tag{display:inline-block;background:#e8efdf;border-radius:20px;padding:3px 10px;font-size:13px;font-weight:600}.line{height:6px;background:#e4eadf;border-radius:6px;overflow:hidden;margin:10px 0}.line i{display:block;height:100%;background:#668b50}.toolbar{margin:18px 0}input,select,textarea{font:inherit;color:inherit;background:#fff;border:1px solid #bbc9bf;border-radius:8px;padding:10px;width:100%}label{display:block;font-weight:600;margin:13px 0 4px}.toolbar input{max-width:390px}.question{margin-top:14px}.narrow{max-width:720px;margin:20px auto}.option{display:block;text-align:left;width:100%;margin:10px 0;padding:14px}.option[aria-pressed=true]{background:#e5f1d3;border-color:#587d43}.option b{display:inline-block;width:32px}.actions{margin-top:20px}.err{color:#963512}.clock{font-variant-numeric:tabular-nums}.chart{height:105px;display:flex;align-items:flex-end;gap:10px;margin:20px 0}.bar{background:#638656;width:44px;text-align:center;border-radius:5px 5px 0 0;position:relative}.bar small{position:absolute;bottom:100%;left:2px}.tablewrap{overflow:auto}table{width:100%;border-collapse:collapse;text-align:left}th,td{padding:12px;border-bottom:1px solid #dae2d8}dialog{border:1px solid #c0cdbf;border-radius:18px;padding:24px;width:min(540px,94vw);max-height:90vh;color:inherit}dialog::backdrop{background:#122c2580}@media(max-width:680px){header>div{flex-wrap:wrap;padding:12px 16px}main{padding:20px 14px}.columns{grid-template-columns:1fr}.stats{gap:6px}.stat{padding:12px}.stat b{font-size:27px}.hero,.card{padding:20px}nav button{padding:6px 9px}}
+.presence-online{color:#15803d;font-weight:700}.profile-details,.profile-form-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr));gap:12px;margin-block:16px}.profile-details dt{color:#475569;font-size:.85rem}.profile-details dd{margin:2px 0 0;overflow-wrap:anywhere}.profile-images{display:flex;flex-wrap:wrap;gap:16px;margin-block:12px}.profile-images figure{margin:0;max-width:100%}.profile-images img{display:block;max-width:min(100%,420px);max-height:340px;object-fit:contain;border-radius:8px}.profile-images figcaption{margin-top:4px}#profile-review:empty,.profile-images:empty{display:none}
 </style>
 <header><div><div class="brand"><span class="mark">◈</span>Quiz Studio</div><nav aria-label="Workspace"></nav></div></header>
 <main id="main"></main><dialog id="editor"></dialog>
@@ -105,7 +106,7 @@ function signInView() {
       sessionStorage.setItem('quiznexa-session', authToken);
       await load();
       if (!authToken) throw Error('This account is not registered for Quiznexa exams.');
-      route(teacher ? 'Overview' : 'Setup');
+      route(teacher ? 'Teacher profile' : 'My profile');
     } catch (error) {
       status.textContent = error.message;
     } finally {
@@ -162,6 +163,7 @@ function csvImportView() {
 }
 
 async function signOut() {
+  if (authToken && !teacher) await examAction('profile-offline', {}).catch(() => {});
   try {
     await supabase('/auth/v1/logout', {method: 'POST'});
   } finally {
@@ -430,6 +432,328 @@ function studentPasswordResetView() {
       button.disabled = false;
     }
   };
+}
+
+
+const profileStatus = {
+  draft: 'Not submitted',
+  pending: 'Awaiting teacher approval',
+  approved: 'Approved ✓',
+  changes_requested: 'Changes requested',
+};
+let profileHeartbeat;
+
+function syncProfilePresence() {
+  if (!hosted || !authToken || teacher) {
+    clearInterval(profileHeartbeat);
+    profileHeartbeat = undefined;
+    return;
+  }
+  if (profileHeartbeat) return;
+  const pulse = () => {
+    if (authToken && !teacher && !document.hidden) void examAction('profile-presence', {}).catch(() => {});
+  };
+  pulse();
+  profileHeartbeat = setInterval(pulse, 30000);
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (hosted && authToken && !teacher && !document.hidden) void examAction('profile-presence', {}).catch(() => {});
+});
+
+async function profileImage(file, maxSize, limit) {
+  if (!file) return null;
+  if (!file.type.startsWith('image/') || file.size > 16000000) throw Error('Choose an image smaller than 16 MB.');
+  const bitmap = await createImageBitmap(file);
+  const canvas = document.createElement('canvas');
+  try {
+    const ratio = Math.min(1, maxSize / Math.max(bitmap.width, bitmap.height));
+    canvas.width = Math.max(1, Math.round(bitmap.width * ratio));
+    canvas.height = Math.max(1, Math.round(bitmap.height * ratio));
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    for (const quality of [0.87, 0.75, 0.60, 0.45]) {
+      const data = canvas.toDataURL('image/jpeg', quality);
+      if (data.length <= limit) return data;
+    }
+    throw Error('The image is too large. Try a smaller photo.');
+  } finally {
+    bitmap.close();
+  }
+}
+
+
+async function cropProfilePhoto(card) {
+  const img = new Image();
+  img.src = card;
+  await img.decode();
+  const model = await loadFaceModel();
+  try {
+    await model.setOptions({runningMode: 'IMAGE'});
+    const faces = model.detect(img).faceLandmarks;
+    if (faces.length !== 1 || !faces[0].length) throw Error('No single portrait found. Add a separate profile photo.');
+    const face = faces[0];
+    const left = Math.min(...face.map(point => point.x)) * img.naturalWidth;
+    const right = Math.max(...face.map(point => point.x)) * img.naturalWidth;
+    const top = Math.min(...face.map(point => point.y)) * img.naturalHeight;
+    const bottom = Math.max(...face.map(point => point.y)) * img.naturalHeight;
+    const side = Math.min(Math.max(right - left, bottom - top) * 1.5, img.naturalHeight, img.naturalWidth);
+    if (!Number.isFinite(side) || side < 16) throw Error('The ID portrait is too small. Add a separate profile photo.');
+    const x = Math.max(0, Math.min(img.naturalWidth - side, (left + right - side) / 2));
+    const y = Math.max(0, Math.min(img.naturalHeight - side, (top + bottom - side) / 2));
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = Math.min(360, Math.round(side));
+    canvas.getContext('2d').drawImage(img, x, y, side, side, 0, 0, canvas.width, canvas.height);
+    return canvas.toDataURL('image/jpeg', 0.78);
+  } finally {
+    await model.setOptions({runningMode: 'VIDEO'});
+  }
+}
+
+function safeProfileImage(data) {
+  return typeof data === 'string' && /^data:image\/jpeg;base64,\/9j\/[A-Za-z0-9+/=]+$/.test(data) ? data : null;
+}
+
+function profileDetails(student, profile) {
+  const fields = [
+    ['Full name', student.full_name], ['Login ID', profile.student_id], ['Class roll', student.class_roll],
+    ['MAKAUT roll', student.makaut_roll], ['College email', student.college_email],
+    ['Department', profile.department], ['Semester', profile.semester], ['Section', profile.section],
+  ];
+  return '<dl class="profile-details">' + fields.map(([label, value]) =>
+    '<div><dt>' + esc(label) + '</dt><dd>' + esc(value || '—') + '</dd></div>'
+  ).join('') + '</dl>';
+}
+
+function profileImages(panel, profile) {
+  const gallery = panel.querySelector('.profile-images');
+  if (!gallery) return;
+  gallery.replaceChildren();
+  for (const [label, data] of [['College ID card', profile.card_image], ['Profile photo', profile.profile_photo]]) {
+    const source = safeProfileImage(data);
+    if (!source) continue;
+    const figure = document.createElement('figure');
+    const image = document.createElement('img');
+    const caption = document.createElement('figcaption');
+    image.alt = label;
+    image.src = source;
+    caption.textContent = label;
+    figure.append(image, caption);
+    gallery.append(figure);
+  }
+}
+
+async function studentProfileView() {
+  if (!authToken) return route('Sign in');
+  if (teacher) return route('Teacher profile');
+  main.innerHTML = '<section class="card"><h1>My profile</h1><p role="status">Loading profile…</p></section>';
+  const panel = main.firstElementChild;
+  try {
+    const {student, profile} = await examAction('profile', {});
+    if (!panel.isConnected) return;
+    renderStudentProfile(panel, student, profile);
+  } catch (error) {
+    if (!panel.isConnected) return;
+    panel.querySelector('[role="status"]').textContent = error.message;
+    const retry = document.createElement('button');
+    retry.textContent = 'Try again';
+    retry.onclick = studentProfileView;
+    panel.append(retry);
+  }
+}
+
+function renderStudentProfile(panel, student, profile) {
+  const editable = profile.status === 'draft' || profile.status === 'changes_requested';
+  panel.innerHTML = `<div class="row spread"><h1>My profile</h1><strong class="tag">${esc(profileStatus[profile.status])}</strong></div>
+    ${profileDetails(student, profile)}
+    ${profile.review_note ? '<p role="status">Teacher note ' + esc(profile.review_note) + '</p>' : ''}
+    <div class="profile-images"></div>
+    ${editable ? `<form id="my-profile-form" class="actions">
+      <h2>Scan your college ID card</h2>
+      <p>Use your camera or select a clear photo. Check the details before submitting for teacher review.</p>
+      <label>ID card image <input type="file" name="idCard" accept="image/*" capture="environment"${profile.card_image ? '' : ' required'}></label>
+      <button type="button" id="extract-id-photo">Use the portrait on my ID card</button>
+      <label>Profile photo (optional) <input type="file" name="photo" accept="image/*"></label>
+      <div class="profile-form-fields">
+        <label>Department <input name="department" maxlength="80" value="${esc(profile.department)}"></label>
+        <label>Semester <input name="semester" maxlength="80" value="${esc(profile.semester)}"></label>
+        <label>Section <input name="section" maxlength="80" value="${esc(profile.section)}"></label>
+      </div>
+      <button type="submit" class="primary actions">Submit for approval</button><p role="status"></p>
+    </form>` : (profile.status === 'pending' ? '<p class="actions">Your teacher will review your ID card and details.</p>' : '')}
+    <button type="button" class="actions" onclick="route('Setup')">Start exam</button>`;
+  profileImages(panel, profile);
+  const form = panel.querySelector('#my-profile-form');
+  if (!form) return;
+  let cardImage = profile.card_image;
+  let profilePhoto = profile.profile_photo;
+  const status = form.querySelector('[role="status"]');
+  const save = form.querySelector('button[type=submit]');
+  const extract = form.querySelector('#extract-id-photo');
+  extract.onclick = async () => {
+    if (!cardImage) {
+      status.textContent = 'Add a college ID card image first.';
+      return;
+    }
+    extract.disabled = true;
+    save.disabled = true;
+    status.textContent = 'Looking for the portrait on your device…';
+    try {
+      profilePhoto = await cropProfilePhoto(cardImage);
+      profileImages(panel, {...profile, card_image: cardImage, profile_photo: profilePhoto});
+      status.textContent = 'Check the cropped portrait before submitting.';
+    } catch {
+      status.textContent = 'Could not crop a portrait. You can upload a separate profile photo.';
+    } finally {
+      extract.disabled = false;
+      save.disabled = false;
+    }
+  };
+  form.idCard.onchange = async () => {
+    if (!form.idCard.files[0]) return;
+    save.disabled = true;
+    try {
+      cardImage = await profileImage(form.idCard.files[0], 1500, 850000);
+      profileImages(panel, {...profile, card_image: cardImage, profile_photo: profilePhoto});
+      status.textContent = 'ID card added. Check your details and submit for approval.';
+    } catch (error) {
+      form.idCard.value = '';
+      status.textContent = error.message;
+    } finally {
+      save.disabled = false;
+    }
+  };
+  form.photo.onchange = async () => {
+    if (!form.photo.files[0]) return;
+    save.disabled = true;
+    try {
+      profilePhoto = await profileImage(form.photo.files[0], 480, 220000);
+      profileImages(panel, {...profile, card_image: cardImage, profile_photo: profilePhoto});
+    } catch (error) {
+      form.photo.value = '';
+      status.textContent = error.message;
+    } finally {
+      save.disabled = false;
+    }
+  };
+  form.onsubmit = async event => {
+    event.preventDefault();
+    if (!cardImage || save.disabled) {
+      status.textContent = 'Add a college ID card image first.';
+      return;
+    }
+    const {department, semester, section} = Object.fromEntries(new FormData(form));
+    save.disabled = true;
+    status.textContent = 'Submitting for review…';
+    try {
+      const submitted = await examAction('profile-submit', {cardImage, profilePhoto, department, semester, section});
+      if (panel.isConnected) renderStudentProfile(panel, student, submitted.profile);
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      save.disabled = false;
+    }
+  };
+}
+
+function studentManagementView() {
+  if (!teacher) return route('Overview');
+  main.innerHTML = `<section class="card"><h1>Student Management</h1>
+    <p>Online indicates a student was active in Quiznexa within the last 90 seconds.</p>
+    <label class="actions">Find a student <input id="profile-search" type="search" placeholder="Name or roll"></label>
+    <div id="profile-directory" class="actions" aria-live="polite"></div>
+    <section id="profile-review" class="actions" aria-label="Student profile review" tabindex="-1"></section>
+  </section>`;
+  const panel = main.firstElementChild;
+  const directory = panel.querySelector('#profile-directory');
+  const review = panel.querySelector('#profile-review');
+  const search = panel.querySelector('#profile-search');
+  let students = [];
+  let selected = '';
+  let opening = 0;
+  let reviewing = false;
+
+  function list() {
+    const phrase = search.value.trim().toLowerCase();
+    const found = students.filter(student => (student.name + ' ' + student.roll + ' ' + student.email).toLowerCase().includes(phrase));
+    directory.innerHTML = found.length ? `<div class="tablewrap"><table><thead><tr><th>Student</th><th>Class roll</th><th>Online status</th><th>Verification</th><th>Profile</th></tr></thead><tbody>${found.map(student => `
+      <tr><td>${esc(student.name)}</td><td>${esc(student.roll)}</td>
+      <td><span class="${student.online ? 'presence-online' : 'muted'}">${student.online ? '✓ Online' : 'Offline'}</span></td>
+      <td>${esc(profileStatus[student.status] || 'Not submitted')}</td>
+      <td><button type="button" data-open-profile="${esc(student.email)}">View profile</button></td></tr>`).join('')}</tbody></table></div>` : '<p>No students found.</p>';
+  }
+
+  async function refresh() {
+    try {
+      const data = await examAction('profiles', {});
+      if (!panel.isConnected) return;
+      const changed = JSON.stringify(students) !== JSON.stringify(data.profiles);
+      students = data.profiles;
+      if (changed || !directory.querySelector('table')) list();
+    } catch (error) {
+      if (panel.isConnected && !students.length) directory.textContent = error.message;
+    }
+  }
+
+  async function openProfile(email) {
+    const generation = ++opening;
+    selected = email;
+    review.textContent = 'Loading student profile…';
+    try {
+      const {student, profile} = await examAction('teacher-profile', {email});
+      if (!review.isConnected || generation !== opening) return;
+      review.innerHTML = `<h2>${esc(student.full_name)}</h2><p><strong>${esc(profileStatus[profile.status])}</strong></p>
+        ${profileDetails(student, profile)}<div class="profile-images"></div>
+        ${profile.review_note ? '<p>Teacher note ' + esc(profile.review_note) + '</p>' : ''}
+        ${profile.status === 'pending' ? `<form id="review-student-profile" class="actions">
+          <label>Note if changes are needed <textarea name="note" maxlength="400"></textarea></label>
+          <div class="row actions"><button class="primary" value="approved">Approve profile</button>
+          <button value="changes_requested">Request changes</button></div><p role="status"></p></form>` : ''}`;
+      profileImages(review, profile);
+      review.focus();
+      const form = review.querySelector('form');
+      if (!form) return;
+      form.onsubmit = async event => {
+        event.preventDefault();
+        if (reviewing) return;
+        const status = event.submitter?.value;
+        if (!status) return;
+        const note = form.note.value.trim();
+        const notice = form.querySelector('[role="status"]');
+        if (status === 'changes_requested' && !note) {
+          notice.textContent = 'Tell the student what to correct.';
+          return;
+        }
+        reviewing = true;
+        for (const button of form.querySelectorAll('button')) button.disabled = true;
+        try {
+          await examAction('review-profile', {email, status, note});
+          if (review.isConnected && selected === email) await openProfile(email);
+          await refresh();
+        } catch (error) {
+          notice.textContent = error.message;
+        } finally {
+          reviewing = false;
+          for (const button of form.querySelectorAll('button')) button.disabled = false;
+        }
+      };
+    } catch (error) {
+      if (review.isConnected && generation === opening) review.textContent = error.message;
+    }
+  }
+  search.oninput = list;
+  directory.onclick = event => {
+    const button = event.target.closest('button[data-open-profile]');
+    if (button) void openProfile(button.dataset.openProfile);
+  };
+  directory.textContent = 'Loading students…';
+  void refresh();
+  const timer = setInterval(() => {
+    if (!panel.isConnected) clearInterval(timer);
+    else if (!document.hidden) void refresh();
+  }, 15000);
 }
 
 function studentAccountsView() {
@@ -798,7 +1122,7 @@ function showExamSubmission(attempt) {
 }
 
 function route(next){if(session&&!confirm('Leave this unfinished quiz?'))return;clearInterval(timer);stopExamCamera();session=null;page=next;render()}
-function render(){nav.innerHTML=(hosted?['Overview',...(teacher?['Question bank','Results','Teacher profile']:[]),authToken?'Sign out':'Sign in']:['Overview','Question bank','Results']).map(x=>`<button aria-current="${x===page}" onclick="this.textContent==='Sign out'?signOut():route(this.textContent)">${x}</button>`).join('');({'Overview':home,'Question bank':bank,'Results':historyView,'Sign in':signInView,'Password reset':studentPasswordResetView,'Import CSV':csvImportView,'Student accounts':studentAccountsView,'Teacher profile':studentAccountsView,'Setup':setup}[page]||home)()}
+function render(){syncProfilePresence();nav.innerHTML=(hosted?['Overview',...(teacher?['Question bank','Results','Teacher profile','Student Management']:authToken?['My profile']:[]),authToken?'Sign out':'Sign in']:['Overview','Question bank','Results']).map(x=>`<button aria-current="${x===page}" onclick="this.textContent==='Sign out'?signOut():route(this.textContent)">${x}</button>`).join('');({'Overview':home,'Question bank':bank,'Results':historyView,'Sign in':signInView,'Password reset':studentPasswordResetView,'Import CSV':csvImportView,'Student accounts':studentAccountsView,'Teacher profile':studentAccountsView,'Student Management':studentManagementView,'My profile':studentProfileView,'Setup':setup}[page]||home)()}
 function home(){if(hosted&&!teacher){main.innerHTML='<section class="hero"><h1>Quiznexa exams</h1><p>Sign in with your student ID to start a camera-monitored exam.</p><button class="primary" onclick="route(\'Setup\')">' + (authToken?'Start exam':'Sign in') + '</button></section>';return;}main.innerHTML=`<section class="hero"><h1>Practice dashboard</h1><p>Build a timed quiz from your question bank.</p><button class="primary" onclick="route('Setup')">Start a quiz →</button></section><div class="stats">${[[questions.length,'Questions'],[subjects().length,'Subjects'],[results.length,'Quizzes completed']].map(([v,k])=>`<div class="stat"><b>${v}</b>${k}</div>`).join('')}</div><div class="columns"><section class="card"><h2>Your subjects</h2>${subjects().map(s=>{const n=questions.filter(q=>q.subject===s).length;return `<div class="item"><div class="row spread"><b>${esc(s)}</b><small>${n} questions</small></div><div class="line"><i style="width:${100*n/questions.length}%"></i></div></div>`}).join('')||'Add a question to get started.'}</section><section class="card"><h2>Recent results</h2>${results.slice(0,3).map(r=>`<div class="item row spread"><b>${esc(r.subject)}</b><span class="tag">${r.score} / ${r.total}</span></div>`).join('')||'<p class="muted">Finish your first quiz to see your score here.</p>'}</section></div>`}
 function bank(){if(hosted&&!teacher)return route('Overview');main.innerHTML='<div class="row spread"><h1>Question bank</h1><button class="primary" onclick="edit()">Add question</button></div><div class="toolbar"><input id="search" aria-label="Search questions" placeholder="Search by question or subject"></div><div id="list"></div>';const search=document.querySelector('#search');search.oninput=()=>list(search.value);list('');if(hosted){const action=main.querySelector('button[onclick="edit()"]');action.hidden=!teacher;action.textContent='Import CSV';action.onclick=()=>route('Import CSV')}}
 function list(term){const matches=questions.filter(q=>(q.prompt+' '+q.subject).toLowerCase().includes(term.toLowerCase()));document.querySelector('#list').innerHTML=matches.map(q=>`<article class="card question"><small>${esc(q.subject)} · ${esc(q.difficulty)}</small><h3>${esc(q.prompt)}</h3>${hosted?'':`<div class="row actions"><button onclick="edit(${q.id})">Edit</button><button onclick="removeQuestion(${q.id})">Delete</button></div>`}</article>`).join('')||'No matching questions.'}
