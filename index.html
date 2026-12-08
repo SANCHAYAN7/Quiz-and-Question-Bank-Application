@@ -6,6 +6,7 @@
 .college-card-frame{position:relative}.college-card-frame span{position:absolute;border:3px solid #4ade80;box-sizing:border-box;border-radius:10px;pointer-events:none}
 .camera-options[hidden],.camera-options [hidden]{display:none}.camera-options label{display:flex;align-items:center;gap:8px}.camera-options input[type=range]{width:120px}
 .college-card-frame span.scanning-line::after{content:'';position:absolute;left:0;right:0;top:0;height:3px;background:#4ade80;box-shadow:0 0 9px #4ade80;animation:quiz-card-sweep 2.1s linear forwards}@keyframes quiz-card-sweep{to{top:calc(100% - 3px)}}@media(prefers-reduced-motion:reduce){.college-card-frame span.scanning-line::after{animation:none;top:50%}}
+#reread-card-fields[hidden]{display:none}
 </style>
 <header><div><div class="brand"><span class="mark">◈</span>Quiz Studio</div><nav aria-label="Workspace"></nav></div></header>
 <main id="main"></main><dialog id="editor"></dialog>
@@ -1249,9 +1250,11 @@ function readPrintedStudentId(worker,image) {
 
 function readPrintedBloodGroup(worker,image) {
   const samples=[
-    [0.742,0.409,0.123,0.045,'7',0],
+    [0.740,0.405,0.123,0.049,'7',0],
     [0.765,0.415,0.080,0.035,'7',1],
     [0.763,0.414,0.081,0.037,'10',2],
+    [0.740,0.405,0.123,0.049,'8',0],
+    [0.725,0.397,0.157,0.060,'11',1],
   ];
   return readSmallCardField(worker,image,samples,'ABO0+-',normalizePrintedBloodGroup);
 }
@@ -1301,7 +1304,9 @@ async function recognizeProfileCard(card, student, closeups = {}) {
     } finally {
       addressCrop.width = addressCrop.height = 0;
     }
-    if (!scanned.cardId) {
+    const labeledId = scanned.cardId;
+    scanned.cardId = '';
+    {
       const numberImage = closeups.idCard ? new Image() : image;
       if (closeups.idCard) numberImage.src=closeups.idCard;
       scanned.cardId = await (async()=>{
@@ -1329,28 +1334,33 @@ async function recognizeProfileCard(card, student, closeups = {}) {
       }
       return reads;
     }
-    if (!scanned.bloodGroup) {
+    const labeledBlood = scanned.bloodGroup;
+    {
       const groupImage=closeups.bloodCard ? new Image() : image;
       if(closeups.bloodCard)groupImage.src=closeups.bloodCard;
-      scanned.bloodGroup=await (async()=>{
+      const regionalBlood=await (async()=>{
         if(closeups.bloodCard)await groupImage.decode();
         return readPrintedBloodGroup(worker,groupImage);
       })().catch(()=>'');
+      scanned.bloodGroup = labeledBlood && regionalBlood && labeledBlood !== regionalBlood ? '' : regionalBlood || labeledBlood;
     }
     const identityReads=await readCloseup(closeups.identity).catch(()=>[]);
     const lowerReads=await readCloseup(closeups.details).catch(()=>[]);
     const identityFields=identityReads.map(value=>readCardFields(value,student));
     const closeFields=lowerReads.map(value=>readCardFields(value,student));
-    for(const field of ['name','roll','cardId']){
+    for(const field of ['name','roll']){
       const candidates=identityFields.map(value=>value[field]).filter(Boolean);
       if(candidates.length&&new Set(candidates.map(idWords)).size===1)scanned[field]=candidates[0];
     }
-    if (!scanned.cardId && identityReads.length===2) {
-      const closeIds=identityReads.map(value=>new Set(value.split(/\r?\n/).map(line=>line.trim())
-        .filter(line=>/^\d{7,15}$/.test(line)&&line!==student.makaut_roll)));
-      const agreed=[...closeIds[0]].filter(id=>closeIds[1].has(id));
-      if(agreed.length===1)scanned.cardId=agreed[0];
-    }
+    const printedCandidates = identityReads.map(value=>new Set(value.split(/\r?\n/).map(line=>line.trim())
+      .filter(line=>/^\d{7,15}$/.test(line)&&line!==student.makaut_roll)));
+    const agreed=printedCandidates.length===2?[...printedCandidates[0]].filter(id=>printedCandidates[1].has(id)):[];
+    const labeledCandidates = [labeledId,...identityFields.map(value=>value.cardId)].filter(id=>id && id!==student.makaut_roll);
+    const numericId = scanned.cardId === student.makaut_roll ? '' : scanned.cardId;
+    const confirmedLabel = labeledCandidates.length>=2 && new Set(labeledCandidates).size===1 ? labeledCandidates[0] : '';
+    const confirmedZone = numericId || (agreed.length===1?agreed[0]:'');
+    scanned.cardId = (confirmedZone && confirmedLabel && confirmedZone!==confirmedLabel) ||
+      (numericId && agreed.length===1 && numericId!==agreed[0]) ? '' : confirmedZone || confirmedLabel;
     for(const field of ['dob','phone','stream','session','validThrough']){
       const candidates=closeFields.map(value=>value[field]).filter(Boolean);
       const versions=new Set(candidates.map(idWords));
@@ -1372,18 +1382,18 @@ async function recognizeProfileCard(card, student, closeups = {}) {
   }
 }
 
-function chooseCardPortrait(source) {
+function chooseCardPortrait(source, options = {}) {
   const modal = document.createElement('dialog');
   modal.className = 'id-scan-dialog';
-  modal.innerHTML = `<h2>Crop the ID portrait</h2><p>Tap the center of the portrait on the card. Adjust the crop size.</p>
+  modal.innerHTML = `<h2>${esc(options.title || 'Crop the ID portrait')}</h2><p>${esc(options.instruction || 'Tap the center of the portrait on the card. Adjust the crop size.')}</p>
     <div style="position:relative"><img alt="Captured ID card" style="display:block;width:100%"><span aria-hidden="true" style="position:absolute;border:3px solid #21c063;pointer-events:none"></span></div>
-    <label>Crop size <input type="range" min="12" max="85" value="35"></label>
-    <div class="row actions"><button type="button" class="primary">Use portrait</button><button type="button" data-cancel>Cancel</button></div>`;
+    <label>Crop size <input type="range" min="6" max="85" value="${options.size || 35}"></label>
+    <div class="row actions"><button type="button" class="primary">${esc(options.action || 'Use portrait')}</button><button type="button" data-cancel>Cancel</button></div>`;
   document.body.append(modal);
   const image = modal.querySelector('img');
   const box = modal.querySelector('span');
   const slider = modal.querySelector('input');
-  let centerX = 0.25, centerY = 0.5;
+  let centerX = options.x ?? 0.25, centerY = options.y ?? 0.5;
   let result = null;
   function position(width, height) {
     const side = Math.min(width, height) * Number(slider.value) / 100;
@@ -1419,6 +1429,28 @@ function chooseCardPortrait(source) {
   });
 }
 
+
+async function readSelectedIdDetail(crop, field) {
+  const image=new Image();
+  image.src=crop;
+  await image.decode();
+  const library=await readIdOcrLibrary();
+  const worker=await library.createWorker('eng',1);
+  try {
+    const blood=field==='bloodGroup';
+    return await readSmallCardField(worker,image,[
+      [0,0,1,1,'7',blood?1:undefined],
+      [0,0,1,1,'8',blood?0:2],
+      [0,0,1,1,'11',blood?2:0],
+    ],blood?'ABO0+-':'0123456789',blood?normalizePrintedBloodGroup:value=>{
+      const id=value.trim().replace(/[ \t]/g,'');
+      return /^\d{7,15}$/.test(id)?id:'';
+    });
+  } finally {
+    await worker.terminate();
+  }
+}
+
 function renderStudentProfile(panel, student, profile) {
   const editable = profile.status === 'draft' || profile.status === 'changes_requested';
   panel.innerHTML = `<div class="row spread"><h1>My profile</h1><strong class="tag">${esc(profileStatus[profile.status])}</strong></div>
@@ -1430,6 +1462,7 @@ function renderStudentProfile(panel, student, profile) {
       <p>Fit the whole card in the frame once. The scanner reads the portrait, Student ID and lower details in one pass. Review the fields before submitting.</p>
       <button type="button" id="scan-profile-card">Open live ID camera</button>
       <div id="scanned-card-details" class="actions"></div>
+      <div class="row" id="reread-card-fields" hidden><button type="button" data-reread="cardId">Re-read Student ID</button><button type="button" data-reread="bloodGroup">Re-read Blood Group</button></div>
       <button type="button" id="manual-profile-portrait" hidden>Crop portrait manually</button>
       <div class="profile-form-fields">
         <label>Department <input name="department" maxlength="80" value="${esc(profile.department)}"></label>
@@ -1445,11 +1478,36 @@ function renderStudentProfile(panel, student, profile) {
   let cardImage = null;
   let profilePhoto = null;
   let scanned = {};
+  let ocrFrames = null;
   const status = form.querySelector('[role="status"]');
   const save = form.querySelector('button[type=submit]');
   const scan = form.querySelector('#scan-profile-card');
   const detected = form.querySelector('#scanned-card-details');
   const manual = form.querySelector('#manual-profile-portrait');
+  const reread = form.querySelector('#reread-card-fields');
+  reread.onclick=async event=>{
+    const button=event.target.closest('button[data-reread]');
+    if(!button||!cardImage||save.disabled)return;
+    const field=button.dataset.reread;
+    const blood=field==='bloodGroup';
+    const label=blood?'Blood Group':'Student ID';
+    const source=field==='cardId'?(ocrFrames?.idCard||cardImage):(ocrFrames?.bloodCard||cardImage);
+    const crop=await chooseCardPortrait(source,{title:'Select the printed '+label,instruction:'Tap the printed value to center the box. Keep only that value inside the box.',action:'Read selected text',x:blood?0.80:0.24,y:0.43,size:blood?12:22});
+    if(!crop||!form.isConnected)return;
+    save.disabled=true;
+    scan.disabled=true;
+    button.disabled=true;
+    status.textContent='Reading the selected '+label+'…';
+    try{
+      const value=await readSelectedIdDetail(crop,field);
+      if(!form.isConnected)return;
+      if(value){
+        form.elements.namedItem('scan_'+field).value=value;
+        status.textContent='Check the '+label+' against the printed card before submitting.';
+      }else status.textContent='Could not confirm the selected '+label+'. Enter the value as printed on the card.';
+    }catch{status.textContent='Could not read the selected area. Enter the printed value.';}
+    finally{save.disabled=false;scan.disabled=false;button.disabled=false;}
+  };
   manual.onclick = async () => {
     if (!cardImage) return;
     const cropped = await chooseCardPortrait(cardImage);
@@ -1466,6 +1524,8 @@ function renderStudentProfile(panel, student, profile) {
       const capture = await captureProfileCard();
       if (!capture || !form.isConnected) return;
       cardImage = capture.card;
+      ocrFrames = capture;
+      reread.hidden = true;
       profilePhoto = null;
       scanned = {};
       manual.hidden = true;
@@ -1488,6 +1548,7 @@ function renderStudentProfile(panel, student, profile) {
         }
       }
       paintCardDetails(detected, scanned);
+      reread.hidden = false;
       profileImages(panel, {...profile, card_image:cardImage, profile_photo:profilePhoto});
       const notes = [];
       if (textResult.status === 'rejected') notes.push('Card text could not be read.');
