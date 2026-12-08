@@ -26,6 +26,8 @@ const publicKey = "sb_publishable_aV5cqEnDbeXmdM6nn11KTw_OoYFDbol";
 const teacherEmail = 'sanchayan.b1@gmail.com';
 let authToken = hosted ? sessionStorage.getItem('quiznexa-session') : null;
 let teacher = false;
+let teacherFactor = null;
+function tokenAal(token){try{return JSON.parse(atob(token.split('.')[1].replace(/-/g,'+').replace(/_/g,'/'))).aal;}catch{return '';}}
 
 async function supabase(path, options = {}, token = authToken) {
   const response = await fetch(database + path, {
@@ -59,6 +61,7 @@ async function load() {
   }
 
   teacher = false;
+  teacherFactor = null;
   questions = [];
   results = [];
   if (!authToken) return;
@@ -70,6 +73,10 @@ async function load() {
       authToken = null;
       sessionStorage.removeItem('quiznexa-session');
       return;
+    }
+    if(teacher){
+      teacherFactor=(account.factors||[]).find(factor=>factor.status==='verified'&&factor.factor_type==='totp')||null;
+      if(teacherFactor&&tokenAal(authToken)!=='aal2')return;
     }
     questions = teacher ? await supabase(examQuestionPath) : (await examAction('exam-catalog',{})).questions;
     if (teacher) {
@@ -1823,6 +1830,67 @@ function studentManagementView() {
 }
 
 
+
+async function verifyTeacherCode(factorId,code) {
+  if(!/^\d{6}$/.test(code))throw Error('Enter the six-digit authenticator code.');
+  const path='/auth/v1/factors/'+encodeURIComponent(factorId);
+  const challenge=await supabase(path+'/challenge',{method:'POST',readBody:true,body:'{}'});
+  if(!challenge?.id)throw Error('Could not create the authenticator challenge.');
+  const verified=await supabase(path+'/verify',{method:'POST',readBody:true,body:JSON.stringify({challenge_id:challenge.id,code})});
+  const token=verified.access_token||verified.session?.access_token;
+  if(!token||tokenAal(token)!=='aal2')throw Error('Could not confirm multi-factor authentication.');
+  authToken=token;
+  sessionStorage.setItem('quiznexa-session',token);
+  await load();
+}
+
+function teacherMfaChallengeView() {
+  nav.innerHTML='<button type="button" id="sign-out-mfa">Sign out</button>';
+  nav.querySelector('button').onclick=signOut;
+  main.innerHTML='<section class="card narrow"><h1>Verify teacher sign-in</h1><form id="teacher-mfa-signin"><label>Authenticator code <input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required></label><button class="primary actions">Verify code</button><p role="status"></p></form></section>';
+  const form=main.querySelector('form');
+  form.onsubmit=async event=>{
+    event.preventDefault();
+    const button=form.querySelector('button'),status=form.querySelector('[role="status"]');
+    button.disabled=true;
+    try {
+      await verifyTeacherCode(teacherFactor.id,form.elements.namedItem('code').value.trim());
+      route('Teacher profile');
+    } catch(error) {status.textContent=error.message;}
+    finally{button.disabled=false;}
+  };
+}
+
+function teacherMfaEnroll(panel) {
+  if(teacherFactor){panel.textContent='An authenticator is already enabled for the teacher account.';return;}
+  panel.innerHTML='<button type="button">Set up authenticator app</button><p role="status"></p>';
+  const button=panel.querySelector('button');
+  const status=panel.querySelector('[role="status"]');
+  button.onclick=async()=>{
+    button.disabled=true;
+    try {
+      const enrollment=await supabase('/auth/v1/factors',{method:'POST',readBody:true,body:JSON.stringify({factor_type:'totp',friendly_name:'Quiznexa Teacher'})});
+      if(!panel.isConnected)return;
+      if(!enrollment?.id||!enrollment.totp?.secret)throw Error('Could not start authenticator enrollment. Check the Supabase MFA provider setting.');
+      panel.innerHTML='<p>In your authenticator, add a time-based account named Quiznexa Teacher. Enter this setup key and confirm the six-digit code.</p><code id="teacher-totp-secret"></code><form class="actions"><label>Authenticator code <input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required></label><button class="primary actions">Enable MFA</button><p role="status"></p></form>';
+      panel.querySelector('code').textContent=enrollment.totp.secret;
+      const form=panel.querySelector('form');
+      form.onsubmit=async event=>{
+        event.preventDefault();
+        const submit=form.querySelector('button'),notice=form.querySelector('[role="status"]');
+        submit.disabled=true;
+        try{
+          await verifyTeacherCode(enrollment.id,form.elements.namedItem('code').value.trim());
+          if(panel.isConnected)panel.textContent='Teacher MFA is enabled.';
+        }catch(error){notice.textContent=error.message;}
+        finally{submit.disabled=false;}
+      };
+    } catch(error) {
+      status.textContent=error.message;
+    } finally {button.disabled=false;}
+  };
+}
+
 function teacherSecurityView() {
   if(!teacher)return route('Overview');
   main.innerHTML=`<section class="card"><h1>Teacher security</h1>
@@ -1832,11 +1900,13 @@ function teacherSecurityView() {
       <label>Confirm new password <input type="password" name="confirmation" autocomplete="new-password" minlength="12" maxlength="72" required></label>
       <button class="primary actions">Change teacher password</button><p role="status"></p>
     </form>
+    <section class="actions"><h2>Teacher MFA</h2><div id="teacher-mfa-settings"></div></section>
     <form id="teacher-admin-rotate" class="actions"><h2>Rotate admin key</h2>
       <label>Current admin key <input type="password" name="key" autocomplete="off" required></label>
       <label><input type="checkbox" required> Replace the old admin key immediately</label>
       <button class="primary actions">Generate new admin key</button><p role="status"></p><div id="new-admin-key"></div>
     </form></section>`;
+  teacherMfaEnroll(main.querySelector('#teacher-mfa-settings'));
   const change=main.querySelector('#teacher-password-change');
   change.onsubmit=async event=>{
     event.preventDefault();
@@ -1848,7 +1918,7 @@ function teacherSecurityView() {
     try{
       const account=await supabase('/auth/v1/token?grant_type=password',{method:'POST',readBody:true,body:JSON.stringify({email:teacherEmail,password:current})},null);
       if(!account?.access_token)throw Error('Could not verify your current password.');
-      await supabase('/auth/v1/user',{method:'PUT',body:JSON.stringify({password})},account.access_token);
+      await supabase('/auth/v1/user',{method:'PUT',body:JSON.stringify({password})},authToken);
       change.reset();
       await signOut();
     }catch(error){status.textContent=error.message;}
@@ -2264,7 +2334,7 @@ function showExamSubmission(attempt) {
 }
 
 function route(next){if(session&&!confirm('Leave this unfinished quiz?'))return;clearInterval(timer);stopExamCamera();session=null;page=next;render()}
-function render(){syncProfilePresence();nav.innerHTML=(hosted?['Overview',...(teacher?['Question bank','Results','Teacher profile','Student Management','Security']:authToken?['My profile']:[]),authToken?'Sign out':'Sign in']:['Overview','Question bank','Results']).map(x=>`<button aria-current="${x===page}" onclick="this.textContent==='Sign out'?signOut():route(this.textContent)">${x}</button>`).join('');({'Overview':home,'Question bank':bank,'Results':historyView,'Sign in':signInView,'Password reset':studentPasswordResetView,'Import CSV':csvImportView,'Student accounts':studentAccountsView,'Teacher profile':studentAccountsView,'Student Management':studentManagementView,'Security':teacherSecurityView,'My profile':studentProfileView,'Setup':setup}[page]||home)()}
+function render(){if(hosted&&teacher&&teacherFactor&&tokenAal(authToken)!=='aal2')return teacherMfaChallengeView();syncProfilePresence();nav.innerHTML=(hosted?['Overview',...(teacher?['Question bank','Results','Teacher profile','Student Management','Security']:authToken?['My profile']:[]),authToken?'Sign out':'Sign in']:['Overview','Question bank','Results']).map(x=>`<button aria-current="${x===page}" onclick="this.textContent==='Sign out'?signOut():route(this.textContent)">${x}</button>`).join('');({'Overview':home,'Question bank':bank,'Results':historyView,'Sign in':signInView,'Password reset':studentPasswordResetView,'Import CSV':csvImportView,'Student accounts':studentAccountsView,'Teacher profile':studentAccountsView,'Student Management':studentManagementView,'Security':teacherSecurityView,'My profile':studentProfileView,'Setup':setup}[page]||home)()}
 function home(){if(hosted&&!teacher){main.innerHTML='<section class="hero"><h1>Quiznexa exams</h1><p>Sign in with your student ID to start a camera-monitored exam.</p><button class="primary" onclick="route(\'Setup\')">' + (authToken?'Start exam':'Sign in') + '</button></section>';return;}main.innerHTML=`<section class="hero"><h1>Practice dashboard</h1><p>Build a timed quiz from your question bank.</p><button class="primary" onclick="route('Setup')">Start a quiz →</button></section><div class="stats">${[[questions.length,'Questions'],[subjects().length,'Subjects'],[results.length,'Quizzes completed']].map(([v,k])=>`<div class="stat"><b>${v}</b>${k}</div>`).join('')}</div><div class="columns"><section class="card"><h2>Your subjects</h2>${subjects().map(s=>{const n=questions.filter(q=>q.subject===s).length;return `<div class="item"><div class="row spread"><b>${esc(s)}</b><small>${n} questions</small></div><div class="line"><i style="width:${100*n/questions.length}%"></i></div></div>`}).join('')||'Add a question to get started.'}</section><section class="card"><h2>Recent results</h2>${results.slice(0,3).map(r=>`<div class="item row spread"><b>${esc(r.subject)}</b><span class="tag">${r.score} / ${r.total}</span></div>`).join('')||'<p class="muted">Finish your first quiz to see your score here.</p>'}</section></div>`}
 function bank(){if(hosted&&!teacher)return route('Overview');main.innerHTML='<div class="row spread"><h1>Question bank</h1><button class="primary" onclick="edit()">Add question</button></div><div class="toolbar"><input id="search" aria-label="Search questions" placeholder="Search by question or subject"></div><div id="list"></div>';const search=document.querySelector('#search');search.oninput=()=>list(search.value);list('');if(hosted){const action=main.querySelector('button[onclick="edit()"]');action.hidden=!teacher;action.textContent='Import CSV';action.onclick=()=>route('Import CSV')}}
 function list(term){const matches=questions.filter(q=>(q.prompt+' '+q.subject).toLowerCase().includes(term.toLowerCase()));document.querySelector('#list').innerHTML=matches.map(q=>`<article class="card question"><small>${esc(q.subject)} · ${esc(q.difficulty)}</small><h3>${esc(q.prompt)}</h3>${hosted?'':`<div class="row actions"><button onclick="edit(${q.id})">Edit</button><button onclick="removeQuestion(${q.id})">Delete</button></div>`}</article>`).join('')||'No matching questions.'}
