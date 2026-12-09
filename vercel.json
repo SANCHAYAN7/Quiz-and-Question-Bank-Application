@@ -5,7 +5,7 @@
       "headers": [
         {
           "key": "Content-Security-Policy",
-          "value": "object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'"
+          "value": "object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'; frame-src https://challenges.cloudflare.com; img-src 'self' data: blob:; media-src 'self' blob:"
         },
         {
           "key": "X-Frame-Options",
@@ -21,11 +21,19 @@
         },
         {
           "key": "Permissions-Policy",
-          "value": "camera=(self), microphone=(), geolocation=()"
+          "value": "camera=(self), microphone=(), geolocation=(), display-capture=(), payment=(), usb=()"
         },
         {
           "key": "Cache-Control",
           "value": "no-store"
+        },
+        {
+          "key": "X-Permitted-Cross-Domain-Policies",
+          "value": "none"
+        },
+        {
+          "key": "X-DNS-Prefetch-Control",
+          "value": "off"
         }
       ]
     }
