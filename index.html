@@ -181,6 +181,7 @@ header nav button:last-child:not([aria-current=true]){border-color:transparent}
   header>div{grid-template-columns:minmax(0,1fr) auto;padding-block:12px}
   header>div nav{grid-column:1/-1;order:3;width:100%;justify-content:flex-start;border-top:1px solid #42557d;padding-top:8px}
 }
+.exam-alert-photo[hidden]{display:none}
 </style>
 <header><div><div class="brand"><span class="quiznexa-logo" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" width="40" height="40" viewBox="0 0 40 40"><defs><linearGradient id="g" x2="1" y2="1" gradientUnits="objectBoundingBox"><stop stop-color="#526dff"/><stop offset="1" stop-color="#2839b5"/></linearGradient></defs><rect width="40" height="40" rx="11" fill="url(#g)"/><circle cx="18.5" cy="18.5" r="9" fill="none" stroke="white" stroke-width="3.5"/><path d="m22 22 8 8" stroke="#b8f5dd" stroke-width="3.5" stroke-linecap="round"/></svg></span>Quiznexa</div><nav aria-label="Workspace"></nav><div class="header-controls"><button type="button" id="header-account" class="header-account" hidden></button><button type="button" id="header-session" class="header-session" hidden></button></div></div></header>
 <main id="main"></main><dialog id="editor"></dialog>
@@ -512,6 +513,7 @@ function stopExamCamera() {
   if (!examCamera) return;
   clearInterval(examCamera.check);
   clearTimeout(examCamera.monitorTimer);
+  stopStudentExamVideo(examCamera);
   examCamera.micStream?.getTracks().forEach(track => track.stop());
   if (examCamera.micContext) void examCamera.micContext.close().catch(() => {});
   examCamera.messages?.remove();
@@ -812,6 +814,73 @@ function examMonitor(action, fields = {}) {
   });
 }
 
+
+const examVideoIce = {iceServers:[{urls:'stun:stun.cloudflare.com:3478'}]};
+let closeTeacherExamVideo;
+
+function examVideoAction(action, attempt, connection = null, sdp = null) {
+  return supabase('/rest/v1/rpc/quiz_exam_video',{
+    method:'POST',body:JSON.stringify({p_action:action,p_attempt:attempt,p_connection:connection,p_sdp:sdp}),
+  });
+}
+
+async function completeExamIce(peer, description) {
+  await peer.setLocalDescription(description);
+  if (peer.iceGatheringState !== 'complete') {
+    await new Promise(resolve => {
+      const done = () => {
+        clearTimeout(timeout);
+        peer.removeEventListener('icegatheringstatechange',changed);
+        resolve();
+      };
+      const changed = () => {if (peer.iceGatheringState === 'complete') done();};
+      const timeout = setTimeout(done,2500);
+      peer.addEventListener('icegatheringstatechange',changed);
+      changed();
+    });
+  }
+  return peer.localDescription?.sdp;
+}
+
+function stopStudentExamVideo(camera) {
+  camera.liveVideoPeer?.close();
+  camera.liveVideoPeer = null;
+  camera.liveVideoId = null;
+}
+
+async function updateStudentExamVideo(camera, attempt, watching) {
+  if (!watching || attempt.paused || document.hidden || typeof RTCPeerConnection !== 'function') {
+    stopStudentExamVideo(camera);
+    return;
+  }
+  if (camera.liveVideoBusy) return;
+  camera.liveVideoBusy = true;
+  try {
+    const signal = await examVideoAction('listen',attempt.attemptId);
+    if (session !== attempt || examCamera !== camera || attempt.paused || document.hidden) return;
+    if (!signal.connection || signal.connection !== camera.liveVideoId) stopStudentExamVideo(camera);
+    if (!signal.offer || !signal.connection || camera.liveVideoPeer) return;
+    const track = camera.stream.getVideoTracks().find(track=>track.readyState==='live');
+    if (!track) return;
+    const peer = new RTCPeerConnection(examVideoIce);
+    camera.liveVideoPeer = peer;
+    camera.liveVideoId = signal.connection;
+    await peer.setRemoteDescription({type:'offer',sdp:signal.offer});
+    const transceiver = peer.getTransceivers().find(item=>item.receiver.track.kind==='video');
+    if (!transceiver) throw Error('Missing video channel.');
+    transceiver.direction = 'sendonly';
+    await transceiver.sender.replaceTrack(track);
+    const sdp = await completeExamIce(peer,await peer.createAnswer());
+    if (session !== attempt || examCamera !== camera || attempt.paused || camera.liveVideoPeer !== peer || !sdp) return;
+    const result = await examVideoAction('answer',attempt.attemptId,signal.connection,sdp);
+    if (!result.ok && camera.liveVideoPeer === peer) stopStudentExamVideo(camera);
+  } catch {
+    stopStudentExamVideo(camera);
+  } finally {
+    camera.liveVideoBusy = false;
+  }
+}
+
 function startExamMonitoring(camera, attempt) {
   if (attempt.monitorStarted) return;
   attempt.monitorStarted = true;
@@ -836,6 +905,7 @@ function startExamMonitoring(camera, attempt) {
       }
       const reply = await examMonitor('heartbeat',{p_attempt:attempt.attemptId,p_phase:phase,p_frame:photo});
       watching = reply.watching;
+      void updateStudentExamVideo(camera,attempt,watching);
     } catch {
       watching = false;
     } finally {
@@ -853,13 +923,13 @@ function startExamMonitoring(camera, attempt) {
 function teacherLiveExamView() {
   if (!teacher) return route('Overview');
   main.innerHTML = `<section class="card"><h1>Live exam monitoring</h1>
-    <p>Exam status refreshes every four seconds. Open a student camera to see recent still frames.</p>
+    <p>Exam status refreshes every four seconds. Open a student camera to watch live video. Camera snapshots remain available if video cannot connect.</p>
     <p class="actions" role="status" data-monitor-events></p>
     <p data-monitor-connection></p>
     <div data-monitor-list class="tablewrap actions"></div>
     <section data-monitor-camera class="student-management-section actions" hidden>
       <div class="row spread"><h2 data-monitor-student></h2><button type="button" data-monitor-close>Close camera</button></div>
-      <p data-monitor-caption></p><img class="exam-alert-photo actions" alt="Recent student camera frame" hidden>
+      <p data-monitor-caption></p><video class="exam-alert-photo actions" autoplay playsinline muted hidden aria-label="Live student camera"></video><img class="exam-alert-photo actions" alt="Recent student camera frame" hidden>
     </section></section>`;
   const panel = main.firstElementChild;
   const list = panel.querySelector('[data-monitor-list]');
@@ -868,13 +938,79 @@ function teacherLiveExamView() {
   const camera = panel.querySelector('[data-monitor-camera]');
   const caption = camera.querySelector('[data-monitor-caption]');
   const image = camera.querySelector('img');
+  const video = camera.querySelector('video');
   const phases = {in_progress:'Exam in progress',paused:'Paused',submitted:'Submitted',disconnected:'Connection lost'};
   let students = [];
   let previous = null;
   let signature = '';
   let selected;
   let cameraGeneration = 0;
+  let livePeer;
+  let videoConnection;
+  let livePoll;
+  let connectingSince;
+  function closePeer() {
+    clearTimeout(livePoll);
+    livePeer?.close();
+    livePeer = null;
+    if (selected && videoConnection) void examVideoAction('close',selected,videoConnection).catch(()=>{});
+    videoConnection = null;
+    video.srcObject = null;
+    video.hidden = true;
+  }
+
+  async function startVideo(attempt, generation) {
+    if (typeof RTCPeerConnection !== 'function') return;
+    try {
+      const peer = new RTCPeerConnection(examVideoIce);
+      livePeer = peer;
+      videoConnection = crypto.randomUUID();
+      const id = videoConnection;
+      connectingSince = Date.now();
+      peer.addTransceiver('video',{direction:'recvonly'});
+      peer.ontrack = event => {
+        if (livePeer !== peer) return;
+        video.srcObject = new MediaStream([event.track]);
+      };
+      peer.onconnectionstatechange = () => {
+        if (livePeer !== peer || generation !== cameraGeneration) return;
+        const connected = peer.connectionState === 'connected';
+        video.hidden = !connected;
+        if (connected) {
+          image.hidden = true;
+          image.removeAttribute('src');
+          caption.textContent = 'Live video · audio off';
+        }
+      };
+      const sdp = await completeExamIce(peer,await peer.createOffer());
+      if (livePeer !== peer || generation !== cameraGeneration || !sdp) return;
+      const acknowledgement = await examVideoAction('offer',attempt,id,sdp);
+      if (!acknowledgement.ok) throw Error('Student camera is not ready.');
+      async function receive() {
+        if (livePeer !== peer || !panel.isConnected) return;
+        try {
+          const data = await examVideoAction('receive',attempt,id);
+          if (livePeer !== peer) return;
+          if (!data.connection || (peer.connectionState !== 'connected' && Date.now()-connectingSince>16000)) {
+            closePeer();
+            return;
+          }
+          if (data.answer && !peer.currentRemoteDescription) {
+            await peer.setRemoteDescription({type:'answer',sdp:data.answer});
+          }
+        } catch {
+          if (livePeer === peer) closePeer();
+          return;
+        }
+        if (livePeer === peer) livePoll = setTimeout(receive,1600);
+      }
+      void receive();
+    } catch {
+      if (generation === cameraGeneration) closePeer();
+    }
+  }
   function closeCamera() {
+    closePeer();
     selected = null;
     cameraGeneration++;
     camera.hidden = true;
@@ -882,6 +1018,7 @@ function teacherLiveExamView() {
     image.removeAttribute('src');
   }
   camera.querySelector('[data-monitor-close]').onclick = closeCamera;
+  closeTeacherExamVideo = closeCamera;
   list.onclick = async event => {
     const button = event.target.closest('[data-monitor-open]');
     if (!button) return;
@@ -893,18 +1030,19 @@ function teacherLiveExamView() {
     camera.querySelector('[data-monitor-student]').textContent = student.full_name;
     caption.textContent = 'Waiting for a camera frame…';
     camera.scrollIntoView({block:'nearest'});
+    void startVideo(selected,cameraGeneration);
     await refreshCamera(selected, cameraGeneration);
   };
   async function refreshCamera(attempt, generation) {
-    if (!attempt) return;
+    if (!attempt || livePeer?.connectionState === 'connected') return;
     try {
       const data = await examMonitor('frame',{p_attempt:attempt});
-      if (!panel.isConnected || generation !== cameraGeneration) return;
+      if (!panel.isConnected || generation !== cameraGeneration || livePeer?.connectionState === 'connected') return;
       const source = safeProfileImage(data.frame);
       image.hidden = !source;
       if (source) image.src = source;
       else image.removeAttribute('src');
-      caption.textContent = source ? 'Camera frame · '+noticeTime(data.frame_at)+' IST' : 'Waiting for a current camera frame…';
+      caption.textContent = source ? (livePeer ? 'Connecting live video · ' : 'Snapshot · ')+noticeTime(data.frame_at)+' IST' : 'Waiting for a current camera frame…';
     } catch {
       if (generation === cameraGeneration) {
         image.hidden = true;
@@ -1054,6 +1192,7 @@ function pauseExam(reason) {
   if (!examCamera || !session || session.paused) return;
   const pausedSession=session;
   session.paused=true;
+  stopStudentExamVideo(examCamera);
   void examCamera.reportMonitoring?.();
   examCamera.attentionNotice?.remove();
   examCamera.attentionNotice=null;
@@ -3529,6 +3668,8 @@ function route(next, replace = false) {
   clearInterval(timer);
   stopExamCamera();
   session = null;
+  closeTeacherExamVideo?.();
+  closeTeacherExamVideo = null;
   page = next;
   writeQuizPath(page,replace);
   render();
@@ -4119,7 +4260,7 @@ function scheduledExamJoin(exam) {
   main.innerHTML = `<section class="card narrow"><h1>${esc(exam.title)}</h1>
     <form class="actions"><label>4-digit exam code <input name="code" type="password" inputmode="numeric" minlength="4" maxlength="4" pattern="[0-9]{4}" autocomplete="off" required></label>
     <button class="primary actions">Verify ID and start</button>
-    <p>Camera and microphone checks run on this device. While the teacher is monitoring, recent camera frames are shared with the teacher. Audio is not recorded or uploaded. A possible phone detection sends a snapshot to the teacher.</p>
+    <p>Camera and microphone checks run on this device. While the teacher is monitoring, your camera video or recent frames are shared with the teacher. Audio is not recorded or uploaded. A possible phone detection sends a snapshot to the teacher.</p>
     <p id="camera-status" role="status"></p></form>
     <button type="button" onclick="route('Scheduled exams')">Back to schedule</button></section>`;
   const form = main.querySelector('form');
@@ -4164,7 +4305,7 @@ function scheduledExamJoin(exam) {
   };
 }
 
-function setupForm(){main.innerHTML=`<section class="card narrow"><h2>Set up your quiz</h2><form id="setup"><label for="subject">Subject</label><select id="subject">${options(['All',...subjects()])}</select><label for="difficulty">Difficulty</label><select id="difficulty">${options(['All','Easy','Medium','Hard'])}</select><label for="count">Number of questions</label><input type="number" id="count" value="5" min="1" required><p id="available" class="muted"></p>${hosted?'<button class="primary actions">Begin camera exam →</button><p class="muted">Camera exams require sign-in. Camera and microphone checks run on this device. While the teacher is monitoring, recent camera frames are shared with the teacher. Audio is not recorded or uploaded. If a possible phone is detected, a snapshot is sent to your teacher for review.</p><p role="status" id="camera-status"></p>':'<button class="primary actions">Begin practice →</button>'}</form></section>`;const form=document.querySelector('#setup'),{subject,difficulty,count}=form.elements;const pool=()=>questions.filter(q=>(subject.value==='All'||q.subject===subject.value)&&(difficulty.value==='All'||q.difficulty===difficulty.value));function update(){let n=pool().length;count.max=hosted?Math.min(n,100):n;document.querySelector('#available').textContent=n+' available · 30 seconds per question'}form.onchange=update;update();let checking=false;form.onsubmit=async e=>{e.preventDefault();if(cameraStarting||checking)return;const monitored=hosted;if(monitored){checking=true;const status=form.querySelector('#camera-status');status.textContent='Checking exam eligibility…';try{const {state}=await examAction('exam-status',{});if(!form.isConnected)return;if(state!=='available'){examAccessMessage(state);return;}}catch(error){status.textContent=error.message;return;}finally{checking=false;}}const items=pool();for(let i=items.length-1;i>0;i--){let j=Math.floor(Math.random()*(i+1));[items[i],items[j]]=[items[j],items[i]]}let chosen=items.slice(0,Number(count.value));if(!chosen.length)return;const attemptId=hosted?crypto.randomUUID():null;if(monitored&&!teacher){checking=true;try{if(!await verifyLiveExamId(form,attemptId)||!form.isConnected)return;}finally{checking=false;}}if(monitored&&!await startExamCamera(form))return;if(monitored&&!teacher){checking=true;try{const assigned=await examAction('exam-start',{attemptId,subject:subject.value,difficulty:difficulty.value,count:Number(count.value)});if(!Array.isArray(assigned.questions)||!assigned.questions.length)throw Error('No exam questions were assigned. Try again.');chosen=assigned.questions;if(!form.isConnected){stopExamCamera();return;}}catch(error){stopExamCamera();form.querySelector('#camera-status').textContent=error.message;return;}finally{checking=false;}}session={attemptId,items:chosen,subject:subject.value,answers:Array(chosen.length).fill(0),index:0,end:Date.now()+30000*chosen.length};showQuestion();timer=setInterval(tick,250);if(examCamera)examCamera.check=setInterval(checkExamCamera,250)}}
+function setupForm(){main.innerHTML=`<section class="card narrow"><h2>Set up your quiz</h2><form id="setup"><label for="subject">Subject</label><select id="subject">${options(['All',...subjects()])}</select><label for="difficulty">Difficulty</label><select id="difficulty">${options(['All','Easy','Medium','Hard'])}</select><label for="count">Number of questions</label><input type="number" id="count" value="5" min="1" required><p id="available" class="muted"></p>${hosted?'<button class="primary actions">Begin camera exam →</button><p class="muted">Camera exams require sign-in. Camera and microphone checks run on this device. While the teacher is monitoring, your camera video or recent frames are shared with the teacher. Audio is not recorded or uploaded. If a possible phone is detected, a snapshot is sent to your teacher for review.</p><p role="status" id="camera-status"></p>':'<button class="primary actions">Begin practice →</button>'}</form></section>`;const form=document.querySelector('#setup'),{subject,difficulty,count}=form.elements;const pool=()=>questions.filter(q=>(subject.value==='All'||q.subject===subject.value)&&(difficulty.value==='All'||q.difficulty===difficulty.value));function update(){let n=pool().length;count.max=hosted?Math.min(n,100):n;document.querySelector('#available').textContent=n+' available · 30 seconds per question'}form.onchange=update;update();let checking=false;form.onsubmit=async e=>{e.preventDefault();if(cameraStarting||checking)return;const monitored=hosted;if(monitored){checking=true;const status=form.querySelector('#camera-status');status.textContent='Checking exam eligibility…';try{const {state}=await examAction('exam-status',{});if(!form.isConnected)return;if(state!=='available'){examAccessMessage(state);return;}}catch(error){status.textContent=error.message;return;}finally{checking=false;}}const items=pool();for(let i=items.length-1;i>0;i--){let j=Math.floor(Math.random()*(i+1));[items[i],items[j]]=[items[j],items[i]]}let chosen=items.slice(0,Number(count.value));if(!chosen.length)return;const attemptId=hosted?crypto.randomUUID():null;if(monitored&&!teacher){checking=true;try{if(!await verifyLiveExamId(form,attemptId)||!form.isConnected)return;}finally{checking=false;}}if(monitored&&!await startExamCamera(form))return;if(monitored&&!teacher){checking=true;try{const assigned=await examAction('exam-start',{attemptId,subject:subject.value,difficulty:difficulty.value,count:Number(count.value)});if(!Array.isArray(assigned.questions)||!assigned.questions.length)throw Error('No exam questions were assigned. Try again.');chosen=assigned.questions;if(!form.isConnected){stopExamCamera();return;}}catch(error){stopExamCamera();form.querySelector('#camera-status').textContent=error.message;return;}finally{checking=false;}}session={attemptId,items:chosen,subject:subject.value,answers:Array(chosen.length).fill(0),index:0,end:Date.now()+30000*chosen.length};showQuestion();timer=setInterval(tick,250);if(examCamera)examCamera.check=setInterval(checkExamCamera,250)}}
 function tick(){if(!session)return;if(session.paused){if(session.deadline && Date.now()>=session.deadline)finish();return;}const seconds=Math.max(0,Math.ceil((session.end-Date.now())/1000));document.querySelector('.clock').textContent=Math.floor(seconds/60)+':'+String(seconds%60).padStart(2,'0');if(!seconds)finish()}
 function showQuestion(){if(examCamera&&!teacher&&session.attemptId){if(!examCamera.messages)startStudentExamMessages(examCamera);startExamMonitoring(examCamera,session);}const {items,index,answers}=session,q=items[index];main.innerHTML=`<section class="card narrow exam-paper"><div class="row spread"><span class="tag">${esc(q.subject)} · ${esc(q.difficulty)}</span><div class="row"><b class="clock" aria-label="Time left"></b>${hosted && !teacher ? '<button type="button" onclick="exitHostedExam()">Exit and submit</button>' : ''}</div></div><div class="line"><i style="width:${100*(index+1)/items.length}%"></i></div><p class="muted">Question ${index+1} of ${items.length}</p><h2>${esc(q.prompt)}</h2>${keys.map((k,i)=>`<button class="option" aria-pressed="${answers[index]===i+1}" onclick="choose(${i+1})"><b>${k.toUpperCase()}</b>${esc(q[k])}</button>`).join('')}<div class="row spread actions"><small>You can leave a question unanswered.</small><button class="primary" onclick="advance()">${index===items.length-1?'Submit quiz':'Next question →'}</button></div></section>`;tick()}
 function choose(answer){session.answers[session.index]=answer;document.querySelectorAll('.option').forEach((el,i)=>el.setAttribute('aria-pressed',i+1===answer))}
