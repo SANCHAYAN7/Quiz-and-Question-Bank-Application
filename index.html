@@ -182,6 +182,20 @@ header nav button:last-child:not([aria-current=true]){border-color:transparent}
   header>div nav{grid-column:1/-1;order:3;width:100%;justify-content:flex-start;border-top:1px solid #42557d;padding-top:8px}
 }
 .exam-alert-photo[hidden]{display:none}
+.system-scan progress{display:block;width:100%;height:12px;margin-top:9px;accent-color:#2d55cc}
+.system-steps{list-style:none;padding:0;margin:16px 0;display:grid;gap:8px}
+.system-steps li{display:grid;grid-template-columns:22px minmax(0,1fr) auto;align-items:center;gap:12px;border:1px solid var(--edge);border-radius:10px;padding:12px;background:#fff}
+.system-steps li p{color:var(--muted);font-size:.85rem}
+.scan-icon{display:grid;place-items:center;width:19px;height:19px;border:2px solid #9baac4;border-radius:50%;font-size:13px}
+.system-steps [data-scan-step="running"]{border-color:#5b77e8;background:#f0f4ff}
+[data-scan-step="running"] .scan-icon{border-color:#b8c7ff;border-top-color:#2d55cc;animation:scan-spin .85s linear infinite}
+[data-scan-step="passed"] .scan-icon{color:#166344;border-color:#166344}
+[data-scan-step="passed"] .scan-icon::before{content:'✓'}
+[data-scan-step="failed"] .scan-icon{color:#a02b28;border-color:#a02b28}
+[data-scan-step="failed"] .scan-icon::before{content:'!'}
+.scan-state{font-size:.85rem;font-weight:700}
+@keyframes scan-spin{to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:reduce){[data-scan-step="running"] .scan-icon{animation:none}}
 </style>
 <header><div><div class="brand"><span class="quiznexa-logo" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" width="40" height="40" viewBox="0 0 40 40"><defs><linearGradient id="g" x2="1" y2="1" gradientUnits="objectBoundingBox"><stop stop-color="#526dff"/><stop offset="1" stop-color="#2839b5"/></linearGradient></defs><rect width="40" height="40" rx="11" fill="url(#g)"/><circle cx="18.5" cy="18.5" r="9" fill="none" stroke="white" stroke-width="3.5"/><path d="m22 22 8 8" stroke="#b8f5dd" stroke-width="3.5" stroke-linecap="round"/></svg></span>Quiznexa</div><nav aria-label="Workspace"></nav><div class="header-controls"><button type="button" id="header-account" class="header-account" hidden></button><button type="button" id="header-session" class="header-session" hidden></button></div></div></header>
 <main id="main"></main><dialog id="editor"></dialog>
@@ -3791,39 +3805,75 @@ function examAccessMessage(state) {
 
 let readinessToken = null;
 
-function examReadinessChecks() {
-  return [
-    ['Secure connection', window.isSecureContext === true],
-    ['Exam tab visible and in focus', !document.hidden && document.hasFocus()],
-    ['Camera and microphone access support', typeof navigator.mediaDevices?.getUserMedia === 'function'],
-    ['Camera frame processing', Boolean(document.createElement('canvas').getContext('2d'))],
-    ['Microphone processing', typeof (window.AudioContext || window.webkitAudioContext) === 'function'],
-    ['Secure session identifiers', typeof window.crypto?.randomUUID === 'function'],
-  ];
+const examReadinessSteps = [
+  {label:'Secure connection',detail:'Confirms the browser is using a secure context.',check:()=>window.isSecureContext===true},
+  {label:'Exam tab focus',detail:'Checks that the exam tab is visible and active.',check:()=>!document.hidden && document.hasFocus()},
+  {label:'Camera and microphone access',detail:'Checks whether the browser can request device permissions.',check:()=>typeof navigator.mediaDevices?.getUserMedia==='function'},
+  {label:'Camera frame processing',detail:'Checks the image processing required for ID and camera monitoring.',check:()=>Boolean(document.createElement('canvas').getContext('2d'))},
+  {label:'Microphone processing',detail:'Checks whether the browser supports local audio analysis.',check:()=>typeof (window.AudioContext || window.webkitAudioContext)==='function'},
+  {label:'Secure exam session',detail:'Checks support for creating a unique exam attempt ID.',check:()=>typeof window.crypto?.randomUUID==='function'},
+];
+
+function examReadinessPassed(step) {
+  try { return step.check(); } catch { return false; }
 }
 
 function examReadinessView(next = 'My profile') {
   if (!authToken) return route('Sign in');
   if (teacher) return route('Teacher Profile');
-  const checks = examReadinessChecks();
-  const ready = checks.every(([,passed]) => passed);
-  readinessToken = ready ? authToken : null;
-  main.innerHTML = `<section class="card narrow"><h1>System check</h1>
-    <p>${ready ? 'This browser supports the tools required for the exam.' : 'Resolve the checks below before opening an exam.'}</p>
-    <ul>${checks.map(([label,passed]) => `<li>${esc(label)} <strong>${passed ? 'Passed' : 'Unavailable'}</strong></li>`).join('')}</ul>
-    <p>Camera and microphone permissions are requested when you start an exam.</p>
-    <p>Close other windows and switch off extensions before the exam. Losing focus locks the exam until your teacher approves a resume. Quiznexa cannot see extensions or pop-ups that leave this tab focused.</p>
-    <div class="row actions"><button type="button" data-check-again>Check again</button>
-    <button type="button" class="primary" data-check-continue>Continue to profile</button></div></section>`;
-  main.querySelector('[data-check-again]').onclick = () => examReadinessView(next);
-  const proceed = main.querySelector('[data-check-continue]');
-  proceed.disabled = !ready;
+  const token = authToken;
+  readinessToken = null;
+  main.innerHTML = `<section class="card narrow system-scan" aria-labelledby="system-scan-title">
+    <h1 id="system-scan-title">System check</h1>
+    <div class="row spread actions"><p data-scan-message role="status">Starting browser checks…</p><span data-scan-count>0 / ${examReadinessSteps.length}</span></div>
+    <progress data-scan-progress aria-label="System check progress" max="${examReadinessSteps.length}" value="0"></progress>
+    <ol class="system-steps">${examReadinessSteps.map(({label,detail})=>`<li data-scan-step="pending">
+      <span class="scan-icon" aria-hidden="true"></span><div><strong>${esc(label)}</strong><p>${esc(detail)}</p></div><span class="scan-state">Waiting</span>
+    </li>`).join('')}</ol>
+    <p class="muted">Camera and microphone permissions are requested when you start an exam. Close other windows and switch off extensions before continuing. Quiznexa cannot see extensions or pop-ups that leave the tab focused.</p>
+    <div class="row actions"><button type="button" data-check-again disabled>Check again</button>
+    <button type="button" class="primary" data-check-continue disabled>Continue to profile</button></div></section>`;
+  const panel = main.firstElementChild;
+  const entries = [...panel.querySelectorAll('[data-scan-step]')];
+  const progress = panel.querySelector('[data-scan-progress]');
+  const count = panel.querySelector('[data-scan-count]');
+  const message = panel.querySelector('[data-scan-message]');
+  const retry = panel.querySelector('[data-check-again]');
+  const proceed = panel.querySelector('[data-check-continue]');
   proceed.textContent = next === 'Scheduled exams' ? 'Back to scheduled exams' : next === 'Setup' ? 'Continue to exam setup' : 'Continue to profile';
+  retry.onclick = () => examReadinessView(next);
   proceed.onclick = () => route(next);
+  function show(entry,state,label) {
+    entry.dataset.scanStep = state;
+    entry.querySelector('.scan-state').textContent = label;
+  }
+  void (async () => {
+    let passed = true;
+    for (const [index,step] of examReadinessSteps.entries()) {
+      if (!panel.isConnected || authToken!==token) return;
+      show(entries[index],'running','Checking…');
+      message.textContent = 'Checking '+step.label.toLowerCase()+'…';
+      await new Promise(resolve=>setTimeout(resolve,1750));
+      if (!panel.isConnected || authToken!==token) return;
+      const ok = examReadinessPassed(step);
+      passed = passed && ok;
+      show(entries[index],ok?'passed':'failed',ok?'Passed':'Unavailable');
+      progress.value = index+1;
+      count.textContent = (index+1)+' / '+examReadinessSteps.length;
+    }
+    if (!examReadinessPassed(examReadinessSteps[1])) {
+      passed = false;
+      show(entries[1],'failed','Unavailable');
+    }
+    readinessToken = passed ? token : null;
+    message.textContent = passed ? 'System check complete.' : 'Resolve the checks marked unavailable, then check again.';
+    retry.disabled = false;
+    proceed.disabled = !passed;
+  })();
 }
 
 function requireExamReadiness(next) {
-  if (!hosted || teacher || (readinessToken === authToken && examReadinessChecks().every(([,passed]) => passed))) return true;
+  if (!hosted || teacher || (readinessToken === authToken && examReadinessSteps.every(examReadinessPassed))) return true;
   examReadinessView(next);
   return false;
 }
