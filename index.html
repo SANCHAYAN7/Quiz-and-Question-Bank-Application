@@ -201,6 +201,10 @@ header nav button:last-child:not([aria-current=true]){border-color:transparent}
 .system-media video{display:block;width:min(100%,520px);max-height:42vh;object-fit:contain;border-radius:12px;background:#14213a;margin:12px 0}
 .system-media blockquote{margin:10px 0;padding:10px 14px;border-left:3px solid #526dff;background:#edf2ff;font-weight:700}
 .system-media meter{display:block;width:100%;height:20px}
+[data-exam-builder] [hidden],[data-exam-builder][hidden],[data-exam-csv][hidden]{display:none}
+.scheduled-prompt,.scheduled-answer{white-space:pre-wrap;overflow-wrap:anywhere}
+.scheduled-answer{padding:12px;background:#eef3ff;border-radius:8px}
+.code-answer{font-family:ui-monospace,monospace;tab-size:4}
 </style>
 <header><div><div class="brand"><span class="quiznexa-logo" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" width="40" height="40" viewBox="0 0 40 40"><defs><linearGradient id="g" x2="1" y2="1" gradientUnits="objectBoundingBox"><stop stop-color="#526dff"/><stop offset="1" stop-color="#2839b5"/></linearGradient></defs><rect width="40" height="40" rx="11" fill="url(#g)"/><circle cx="18.5" cy="18.5" r="9" fill="none" stroke="white" stroke-width="3.5"/><path d="m22 22 8 8" stroke="#b8f5dd" stroke-width="3.5" stroke-linecap="round"/></svg></span>Quiznexa</div><nav aria-label="Workspace"></nav><div class="header-controls"><button type="button" id="header-account" class="header-account" hidden></button><button type="button" id="header-session" class="header-session" hidden></button></div></div></header>
 <main id="main"></main><dialog id="editor"></dialog>
@@ -4403,6 +4407,117 @@ function readScheduledCsv(csv) {
   });
 }
 
+
+function addScheduledQuestion(set) {
+  const list=set.querySelector('[data-builder-questions]');
+  if (list.children.length>=30) return;
+  const block=document.createElement('fieldset');
+  block.className='student-management-section actions';
+  block.innerHTML=`<legend>Question</legend>
+    <div class="row">
+      <label>Type <select data-q="type"><option value="mcq">Multiple choice</option><option value="short">Short / written answer</option><option value="coding">Coding task</option></select></label>
+      <label>Marks <input data-q="marks" type="number" value="1" min="1" max="100" step="1"></label>
+      <button type="button" data-remove-question>Remove question</button>
+    </div>
+    <label>Question text <textarea data-q="prompt" maxlength="4000" rows="3"></textarea></label>
+    <div data-mcq-editor class="profile-form-fields">
+      ${keys.map(k=>`<label>Option ${k.toUpperCase()} <input data-q="${k}" maxlength="1000"></label>`).join('')}
+      <label>Correct option <select data-q="correct">${keys.map((k,i)=>`<option value="${i+1}">${k.toUpperCase()}</option>`).join('')}</select></label>
+    </div>
+    <label data-code-editor hidden>Language <input data-q="language" list="scheduled-code-languages" maxlength="60" placeholder="For example Python, C or C++"></label>
+    <label data-rubric-editor hidden>Expected answer, test cases or marking notes <textarea data-q="rubric" maxlength="4000" rows="3"></textarea></label>`;
+  const type=block.querySelector('[data-q="type"]');
+  type.onchange=()=>{
+    block.querySelector('[data-mcq-editor]').hidden=type.value!=='mcq';
+    block.querySelector('[data-code-editor]').hidden=type.value!=='coding';
+    block.querySelector('[data-rubric-editor]').hidden=type.value==='mcq';
+  };
+  block.querySelector('[data-remove-question]').onclick=()=>block.remove();
+  list.append(block);
+}
+
+function addScheduledSet(builder) {
+  const list=builder.querySelector('[data-builder-sets]');
+  if (list.children.length>=10) return;
+  const set=document.createElement('fieldset');
+  set.className='card actions';
+  const used=new Set([...list.querySelectorAll('[data-set-label]')].map(input=>input.value.trim().toLowerCase()));
+  let index=1;
+  while (used.has('set '+index)) index++;
+  set.innerHTML=`<legend>Question set</legend>
+    <div class="row"><label>Set name <input data-set-label maxlength="40" value="Set ${index}"></label>
+    <button type="button" data-remove-set>Remove set</button></div>
+    <div data-builder-questions></div><button type="button" class="actions" data-add-question>Add question</button>`;
+  set.querySelector('[data-remove-set]').onclick=()=>set.remove();
+  set.querySelector('[data-add-question]').onclick=()=>addScheduledQuestion(set);
+  list.append(set);
+  addScheduledQuestion(set);
+}
+
+function readScheduledSets(builder) {
+  const sets=[...builder.querySelector('[data-builder-sets]').children].map(set=>{
+    const label=set.querySelector('[data-set-label]').value.trim();
+    const questions=[...set.querySelector('[data-builder-questions]').children].map(block=>{
+      const value=key=>block.querySelector('[data-q="'+key+'"]').value.trim();
+      const type=value('type'),prompt=value('prompt'),marks=Number(value('marks'));
+      if(!prompt || !Number.isInteger(marks) || marks<1 || marks>100) throw Error('Enter a question and marks from 1 to 100 in '+label+'.');
+      if(type==='mcq'){
+        const options=Object.fromEntries(keys.map(k=>[k,value(k)]));
+        if(keys.some(k=>!options[k]))throw Error('Enter all four MCQ options in '+label+'.');
+        return {type,prompt,marks,...options,correct:Number(value('correct'))};
+      }
+      return {type,prompt,marks,language:type==='coding'?value('language'):'',rubric:value('rubric')};
+    });
+    if(!label || !questions.length)throw Error('Each set needs a name and at least one question.');
+    return {label,questions};
+  });
+  if(!sets.length)throw Error('Add at least one question set.');
+  if(new Set(sets.map(set=>set.label.toLowerCase())).size!==sets.length)throw Error('Choose a different name for every set.');
+  return sets;
+}
+
+async function showScheduledSubmission(panel,row,onSaved) {
+  panel.textContent='Loading submitted answers…';
+  try{
+    const data=await scheduledExamAction('submission',{attempt_id:row.attempt_id});
+    if(!panel.isConnected)return;
+    const written=data.questions.some(question=>question.type!=='mcq');
+    panel.innerHTML=`<form class="card actions">
+      <h2>${esc(row.full_name)} · ${esc(data.set)}</h2>
+      ${data.questions.map((question,index)=>{
+        const answer=data.answers[index];
+        const mcq=question.type==='mcq';
+        return `<article class="student-management-section actions"><h3>Question ${index+1} · ${question.marks} marks</h3>
+          <pre class="scheduled-answer">${esc(question.prompt)}</pre>
+          ${mcq ? `<p>Student answer <strong>${esc(keys[answer-1] ? question[keys[answer-1]] : 'Unanswered')}</strong></p>
+          <p>Correct answer <strong>${esc(question[keys[question.correct-1]])}</strong></p>` :
+          `<p><strong>Student answer${question.language?' · '+esc(question.language):''}</strong></p>
+          <pre class="scheduled-answer">${esc(typeof answer==='string'&&answer ? answer : 'Unanswered')}</pre>
+          ${question.rubric?'<p><strong>Marking notes</strong></p><pre class="scheduled-answer">'+esc(question.rubric)+'</pre>':''}
+          <label>Marks awarded <input name="q${index}" type="number" min="0" max="${question.marks}" step="1" value="${data.grades?.[index] ?? ''}" required></label>`}
+          </article>`;
+      }).join('')}
+      ${written?'<button class="primary actions">Save marks</button>':''}<p role="status"></p></form>`;
+    const form=panel.querySelector('form');
+    form.onsubmit=async event=>{
+      event.preventDefault();
+      if(!written)return;
+      const status=form.querySelector('[role="status"]');
+      const button=form.querySelector('button');
+      const fields=new FormData(form);
+      const grades=data.questions.map((question,index)=>question.type==='mcq'?null:Number(fields.get('q'+index)));
+      button.disabled=true;
+      try{
+        const saved=await scheduledExamAction('grade',{attempt_id:row.attempt_id,grades});
+        status.textContent='Marks saved: '+saved.score+'/'+row.total+'.';
+        if(panel.isConnected)void onSaved();
+      }catch(error){status.textContent=error.message;}
+      finally{button.disabled=false;}
+    };
+    panel.scrollIntoView({block:'nearest'});
+  }catch(error){if(panel.isConnected)panel.textContent=error.message;}
+}
+
 function scheduledExamsView() {
   if (!authToken) return route('Sign in');
   main.innerHTML = `<section class="card"><h1>Scheduled exams</h1>
@@ -4415,9 +4530,15 @@ function scheduledExamsView() {
         <label>Access code <input name="code" inputmode="numeric" minlength="4" maxlength="4" pattern="[0-9]{4}" autocomplete="off" required></label>
       </div>
       <p>Set a 4-digit code, such as 0427. Share it with students separately. Set the opening and closing times in IST.</p>
-      <label>Question CSV <input name="csv" type="file" accept=".csv,text/csv" required></label>
-      <p class="muted">Up to 100 questions. Header optional. Column order for files without a header: subject,difficulty,prompt,a,b,c,d,correct.</p>
-      <button class="primary actions">Schedule exam</button> <p role="status"></p>
+      <label>Question source <select name="source"><option value="csv">Upload MCQ CSV</option><option value="custom">Build custom question sets</option></select></label>
+      <div data-exam-csv><label>Question CSV <input name="csv" type="file" accept=".csv,text/csv" required></label>
+      <p class="muted">Up to 100 questions. Header optional. Column order for files without a header: subject,difficulty,prompt,a,b,c,d,correct.</p></div>
+      <div data-exam-builder hidden>
+        <p>Mix multiple-choice, written and coding questions in each set. Each student is assigned one set. MCQs are scored automatically. Teachers mark written and coding answers.</p>
+        <datalist id="scheduled-code-languages"><option value="Python"><option value="C"><option value="C++"><option value="Java"><option value="JavaScript"></datalist>
+        <div data-builder-sets></div><button type="button" class="actions" data-add-set>Add question set</button>
+      </div>
+      <button class="primary actions" type="submit">Schedule exam</button> <p role="status"></p>
     </form>` : ''}
     <div class="row spread actions"><h2>Exam schedule</h2><button type="button" data-refresh-schedule>Refresh</button></div>
     <div data-scheduled-list aria-live="polite"></div><section data-scheduled-results class="actions"></section>
@@ -4444,7 +4565,7 @@ function scheduledExamsView() {
         const state = exam.submitted_at ? 'Submitted' : exam.state === 'open' ? 'Open now' : exam.state === 'upcoming' ? 'Upcoming' : 'Closed';
         return `<article class="card actions">
           <div class="row spread"><h3>${esc(exam.title)}</h3><span class="tag">${state}</span></div>
-          <p>${esc(date(exam.opens_at))} – ${esc(date(exam.closes_at))} IST · ${exam.total} questions</p>
+          <p>${esc(date(exam.opens_at))} – ${esc(date(exam.closes_at))} IST · ${exam.set_count ? exam.set_count+' question set'+(exam.set_count===1?'':'s') : exam.total+' questions'}</p>
           ${teacher ? `<button type="button" data-results="${esc(exam.id)}">View results</button>` :
             exam.state === 'open' && !exam.started ? `<button type="button" class="primary" data-join="${esc(exam.id)}">Enter exam code</button>` :
             exam.started && !exam.submitted_at && exam.state === 'open' ? '<p>Exam started. Continue in the original tab.</p>' : ''}
@@ -4460,16 +4581,31 @@ function scheduledExamsView() {
   }
   refreshButton.onclick = refresh;
   const create = panel.querySelector('#schedule-create');
+  const builder=create?.querySelector('[data-exam-builder]');
+  if (create) {
+    const source=create.elements.namedItem('source');
+    const csv=create.querySelector('[data-exam-csv]');
+    const file=create.elements.namedItem('csv');
+    source.onchange=()=>{
+      const custom=source.value==='custom';
+      builder.hidden=!custom;
+      csv.hidden=custom;
+      file.disabled=custom;
+      if(custom && !builder.querySelector('[data-builder-sets]').children.length)addScheduledSet(builder);
+    };
+    builder.querySelector('[data-add-set]').onclick=()=>addScheduledSet(builder);
+  }
   if (create) create.onsubmit = async event => {
     event.preventDefault();
     const fields = new FormData(create);
-    const button = create.querySelector('button');
+    const button = create.querySelector('button[type="submit"]');
     const status = create.querySelector('[role="status"]');
     button.disabled = true;
     status.textContent = 'Scheduling exam…';
     try {
+      const custom = fields.get('source')==='custom';
       const file = fields.get('csv');
-      if (!file?.size || file.size > 256*1024 || !/\.csv$/i.test(file.name)) {
+      if (!custom && (!file?.size || file.size > 256*1024 || !/\.csv$/i.test(file.name))) {
         throw Error('Choose a nonempty CSV of 256 KB or less.');
       }
       const opens = new Date(fields.get('opens')+'+05:30');
@@ -4478,13 +4614,15 @@ function scheduledExamsView() {
       if (closes <= opens || closes-opens > 3*60*60*1000) {
         throw Error('The closing time must be after opening and within 3 hours.');
       }
-      const questions = readScheduledCsv(await file.text());
-      await scheduledExamAction('create',{
+      const content = custom ? {sets:readScheduledSets(builder)} : {questions:readScheduledCsv(await file.text())};
+      await scheduledExamAction(custom ? 'create-custom' : 'create',{
         title:fields.get('title').trim(),code:fields.get('code'),
         opens_at:opens.toISOString(),closes_at:closes.toISOString(),
-        questions,
+        ...content,
       });
       create.reset();
+      builder.querySelector('[data-builder-sets]').replaceChildren();
+      create.elements.namedItem('source').onchange();
       status.textContent = 'Exam scheduled.';
       await refresh();
     } catch (error) {
@@ -4504,19 +4642,34 @@ function scheduledExamsView() {
     if (!target) return;
     const exam = exams.find(exam => exam.id === target.dataset.results);
     if (!exam) return;
-    const request = ++resultsRequest;
-    resultsPanel.textContent = 'Loading results…';
-    try {
-      const rows = await scheduledExamAction('results',{schedule_id:exam.id});
-      if (request !== resultsRequest || !resultsPanel.isConnected) return;
-      resultsPanel.innerHTML = `<h2>${esc(exam.title)} results</h2>`+(rows.length ?
-        `<div class="tablewrap"><table><thead><tr><th>Student</th><th>Score</th><th>Submitted (IST)</th></tr></thead>
-        <tbody>${rows.map(row => `<tr><td>${esc(row.full_name)} · ${esc(row.student_id)}</td><td>${row.score}/${row.total}</td><td>${esc(date(row.submitted_at))}</td></tr>`).join('')}</tbody></table></div>` :
-        '<p>No submitted attempts yet.</p>');
-    } catch (error) {
-      if (request === resultsRequest && resultsPanel.isConnected) resultsPanel.textContent = error.message;
-    }
+    await showResults(exam);
   };
+
+  async function showResults(exam) {
+    const request=++resultsRequest;
+    resultsPanel.innerHTML='<p role="status">Loading results…</p>';
+    try {
+      const rows=await scheduledExamAction('results',{schedule_id:exam.id});
+      if(request!==resultsRequest || !resultsPanel.isConnected)return;
+      resultsPanel.innerHTML=`<h2>${esc(exam.title)} results</h2>`+(rows.length?
+        `<div class="tablewrap"><table><thead><tr><th>Student</th><th>Set</th><th>Score</th><th>Submitted (IST)</th><th>Answers</th></tr></thead>
+        <tbody>${rows.map(row=>`<tr><td>${esc(row.full_name)} · ${esc(row.student_id)}</td>
+          <td>${esc(row.set_label||'—')}</td><td>${row.score}/${row.total}${row.needs_grading?' · grading pending':''}</td>
+          <td>${esc(date(row.submitted_at))}</td><td>${row.set_label?'<button type="button" data-review-attempt="'+esc(row.attempt_id)+'">'+(row.needs_grading?'Mark answers':'View answers')+'</button>':'—'}</td></tr>`).join('')}</tbody></table></div>`:
+        '<p>No submitted attempts yet.</p>')+'<section data-scheduled-review></section>';
+      resultsPanel.onclick=event=>{
+        const button=event.target.closest('[data-review-attempt]');
+        if(!button)return;
+        const row=rows.find(result=>result.attempt_id===button.dataset.reviewAttempt);
+        const target=resultsPanel.querySelector('[data-scheduled-review]');
+        const next=document.createElement('div');
+        target.replaceChildren(next);
+        if(row)void showScheduledSubmission(next,row,()=>showResults(exam));
+      };
+    } catch(error) {
+      if(request===resultsRequest && resultsPanel.isConnected)resultsPanel.textContent=error.message;
+    }
+  }
   void refresh();
 }
 
@@ -4553,7 +4706,7 @@ function scheduledExamJoin(exam) {
       if (!form.isConnected) {stopExamCamera();return;}
       const items = assigned.questions;
       const deadline = Date.now()+Math.max(0,Date.parse(assigned.closes_at)-Date.parse(assigned.server_time));
-      session={attemptId,scheduleId:exam.id,deadline,items,subject:exam.title,answers:Array(items.length).fill(0),index:0,end:deadline};
+      session={attemptId,scheduleId:exam.id,deadline,items,subject:exam.title,setLabel:assigned.set_label,answers:items.map(q=>q.type==='short'||q.type==='coding'?'':0),index:0,end:deadline};
       showQuestion();
       if (session && examCamera) {
         timer=setInterval(tick,250);
@@ -4572,7 +4725,7 @@ function scheduledExamJoin(exam) {
 
 function setupForm(){main.innerHTML=`<section class="card narrow"><h2>Set up your quiz</h2><form id="setup"><label for="subject">Subject</label><select id="subject">${options(['All',...subjects()])}</select><label for="difficulty">Difficulty</label><select id="difficulty">${options(['All','Easy','Medium','Hard'])}</select><label for="count">Number of questions</label><input type="number" id="count" value="5" min="1" required><p id="available" class="muted"></p>${hosted?'<button class="primary actions">Begin camera exam →</button><p class="muted">Camera exams require sign-in. Camera and microphone checks run on this device. While the teacher is monitoring, your camera video or recent frames are shared with the teacher. Audio is not recorded or uploaded. If a possible phone is detected, a snapshot is sent to your teacher for review.</p><p role="status" id="camera-status"></p>':'<button class="primary actions">Begin practice →</button>'}</form></section>`;const form=document.querySelector('#setup'),{subject,difficulty,count}=form.elements;const pool=()=>questions.filter(q=>(subject.value==='All'||q.subject===subject.value)&&(difficulty.value==='All'||q.difficulty===difficulty.value));function update(){let n=pool().length;count.max=hosted?Math.min(n,100):n;document.querySelector('#available').textContent=n+' available · 30 seconds per question'}form.onchange=update;update();let checking=false;form.onsubmit=async e=>{e.preventDefault();if(cameraStarting||checking)return;const monitored=hosted;if(monitored){checking=true;const status=form.querySelector('#camera-status');status.textContent='Checking exam eligibility…';try{const {state}=await examAction('exam-status',{});if(!form.isConnected)return;if(state!=='available'){examAccessMessage(state);return;}}catch(error){status.textContent=error.message;return;}finally{checking=false;}}const items=pool();for(let i=items.length-1;i>0;i--){let j=Math.floor(Math.random()*(i+1));[items[i],items[j]]=[items[j],items[i]]}let chosen=items.slice(0,Number(count.value));if(!chosen.length)return;const attemptId=hosted?crypto.randomUUID():null;if(monitored&&!teacher){checking=true;try{if(!await verifyLiveExamId(form,attemptId)||!form.isConnected)return;}finally{checking=false;}}if(monitored&&!await startExamCamera(form))return;if(monitored&&!teacher){checking=true;try{const assigned=await examAction('exam-start',{attemptId,subject:subject.value,difficulty:difficulty.value,count:Number(count.value)});if(!Array.isArray(assigned.questions)||!assigned.questions.length)throw Error('No exam questions were assigned. Try again.');chosen=assigned.questions;if(!form.isConnected){stopExamCamera();return;}}catch(error){stopExamCamera();form.querySelector('#camera-status').textContent=error.message;return;}finally{checking=false;}}session={attemptId,items:chosen,subject:subject.value,answers:Array(chosen.length).fill(0),index:0,end:Date.now()+30000*chosen.length};showQuestion();timer=setInterval(tick,250);if(examCamera)examCamera.check=setInterval(checkExamCamera,250)}}
 function tick(){if(!session)return;if(session.paused){if(session.deadline && Date.now()>=session.deadline)finish();return;}const seconds=Math.max(0,Math.ceil((session.end-Date.now())/1000));document.querySelector('.clock').textContent=Math.floor(seconds/60)+':'+String(seconds%60).padStart(2,'0');if(!seconds)finish()}
-function showQuestion(){if(examCamera&&!teacher&&session.attemptId){if(!examCamera.messages)startStudentExamMessages(examCamera);startExamMonitoring(examCamera,session);}const {items,index,answers}=session,q=items[index];main.innerHTML=`<section class="card narrow exam-paper"><div class="row spread"><span class="tag">${esc(q.subject)} · ${esc(q.difficulty)}</span><div class="row"><b class="clock" aria-label="Time left"></b>${hosted && !teacher ? '<button type="button" onclick="exitHostedExam()">Exit and submit</button>' : ''}</div></div><div class="line"><i style="width:${100*(index+1)/items.length}%"></i></div><p class="muted">Question ${index+1} of ${items.length}</p><h2>${esc(q.prompt)}</h2>${keys.map((k,i)=>`<button class="option" aria-pressed="${answers[index]===i+1}" onclick="choose(${i+1})"><b>${k.toUpperCase()}</b>${esc(q[k])}</button>`).join('')}<div class="row spread actions"><small>You can leave a question unanswered.</small><button class="primary" onclick="advance()">${index===items.length-1?'Submit quiz':'Next question →'}</button></div></section>`;tick()}
+function showQuestion(){if(examCamera&&!teacher&&session.attemptId){if(!examCamera.messages)startStudentExamMessages(examCamera);startExamMonitoring(examCamera,session);}const {items,index,answers}=session,q=items[index];const written=q.type==='short'||q.type==='coding';main.innerHTML=`<section class="card narrow exam-paper"><div class="row spread"><span class="tag">${q.type ? esc(session.setLabel)+' · '+q.marks+' marks'+(q.language?' · '+esc(q.language):'') : esc(q.subject)+' · '+esc(q.difficulty)}</span><div class="row"><b class="clock" aria-label="Time left"></b>${hosted && !teacher ? '<button type="button" onclick="exitHostedExam()">Exit and submit</button>' : ''}</div></div><div class="line"><i style="width:${100*(index+1)/items.length}%"></i></div><p class="muted">Question ${index+1} of ${items.length}</p><h2 class="scheduled-prompt">${esc(q.prompt)}</h2>${written ? `<label>${q.type==='coding'?'Write your code':'Write your answer'} <textarea id="scheduled-written-answer" maxlength="1500" rows="9" class="${q.type==='coding'?'code-answer':''}" spellcheck="${q.type!=='coding'}">${esc(answers[index])}</textarea></label><small>Up to 1,500 characters</small>` : keys.map((k,i)=>`<button class="option" aria-pressed="${answers[index]===i+1}" onclick="choose(${i+1})"><b>${k.toUpperCase()}</b>${esc(q[k])}</button>`).join('')}<div class="row spread actions"><small>You can leave a question unanswered.</small><div class="row">${q.type&&index>0?'<button type="button" onclick="session.index--;showQuestion()">Previous question</button>':''}<button class="primary" onclick="advance()">${index===items.length-1?'Submit quiz':'Next question →'}</button></div></div></section>`;if(written){const input=main.querySelector('#scheduled-written-answer');input.oninput=()=>{session.answers[index]=input.value;};}tick()}
 function choose(answer){session.answers[session.index]=answer;document.querySelectorAll('.option').forEach((el,i)=>el.setAttribute('aria-pressed',i+1===answer))}
 function advance(){if(session.index+1===session.items.length)finish();else{session.index++;showQuestion()}}
 async function finish(){if(!session||(session.paused&&(!session.deadline||Date.now()<session.deadline)))return;const s=session;session=null;clearInterval(timer);stopExamCamera();if(hosted){showExamSubmission(s);return;}const total=s.items.length,score=s.items.filter((q,i)=>q.correct===s.answers[i]).length;main.innerHTML='<p>Saving result…</p>';let saveMessage = '';if(!hosted||authToken){try{await post('/result',{subject:s.subject,total,score});await load()}catch{saveMessage='<p>Your score could not be saved.</p>'}}else{saveMessage='<p><button onclick="route(\'Sign in\')">Sign in</button> to save future scores.</p>'}main.innerHTML=`<section class="hero"><h1>${score} / ${total}</h1><p>${pct({total,score})}% correct · ${total-score} incorrect or skipped</p><button class="primary" onclick="route('Setup')">Practice again</button></section>${saveMessage}<h2 class="actions">Answer review</h2>${s.items.map((q,i)=>`<article class="card question"><span class="tag">${s.answers[i]===q.correct?'Correct':s.answers[i]?'Incorrect':'Skipped'}</span><h3>${esc(q.prompt)}</h3><p>Your answer: ${s.answers[i]?esc(q[keys[s.answers[i]-1]]):'Skipped'}</p><p>Correct answer: ${esc(q[keys[q.correct-1]])}</p></article>`).join('')}`}
