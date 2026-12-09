@@ -1330,7 +1330,10 @@ const studentPhotoSection = `<section class="student-photo-card actions" aria-la
     <label>Choose a JPG, PNG or WebP photo <input type="file" accept="image/jpeg,image/png,image/webp"></label>
     <button class="primary actions" type="button">Upload for approval</button>
   </div>
-  <button class="primary actions" type="button" data-photo-approve hidden>Approve photo</button>
+  <div class="row actions" data-photo-review hidden>
+    <button class="primary" type="button" data-photo-approve>Approve photo</button>
+    <button type="button" data-photo-decline>Decline photo</button>
+  </div>
   <p role="status"></p>
 </section>`;
 
@@ -1364,7 +1367,9 @@ function setupStudentPhoto(panel, email = null) {
   const state = section.querySelector('[data-photo-state]');
   const status = section.querySelector('[role="status"]');
   const upload = section.querySelector('[data-photo-upload]');
+  const review = section.querySelector('[data-photo-review]');
   const approve = section.querySelector('[data-photo-approve]');
+  const decline = section.querySelector('[data-photo-decline]');
   const file = upload.querySelector('input');
   const submit = upload.querySelector('button');
   const request = (action, fields = {}) => supabase('/rest/v1/rpc/quiz_profile_photo',{
@@ -1389,8 +1394,15 @@ function setupStudentPhoto(panel, email = null) {
         avatar.append(check);
       }
     }
-    state.textContent = source ? (record.approved ? 'Photo approved' : 'Awaiting teacher approval') : 'No photo uploaded';
-    approve.hidden = !email || !source || record.approved;
+    state.textContent = !source ? 'No photo uploaded' : record.approved ? 'Photo approved' :
+      record.declined ? 'Photo declined. The student can upload a new one.' : 'Awaiting teacher approval';
+    review.hidden = !email || !source;
+    approve.hidden = record.approved;
+    decline.hidden = record.declined;
+    if (!email && headerStudent?.token === authToken && headerStudent) {
+      headerStudent.photo = record;
+      paintHeaderAccount();
+    }
   }
   state.textContent = 'Loading photo…';
   void request('read').then(record => {
@@ -1405,10 +1417,6 @@ function setupStudentPhoto(panel, email = null) {
       if (!section.isConnected) return;
       const record = await request('upload',{p_photo:photo});
       show(record);
-      if (!email && headerStudent?.token === authToken && headerStudent) {
-        headerStudent.photo = record;
-        paintHeaderAccount();
-      }
       file.value = '';
       status.textContent = 'Photo submitted for approval.';
     } catch (error) {
@@ -1417,18 +1425,22 @@ function setupStudentPhoto(panel, email = null) {
       submit.disabled = false;
     }
   };
-  approve.onclick = async () => {
+  async function reviewPhoto(action) {
     approve.disabled = true;
+    decline.disabled = true;
     status.textContent = '';
     try {
-      show(await request('approve',{p_revision:revision}));
-      status.textContent = 'Photo approved.';
+      show(await request(action,{p_revision:revision}));
+      status.textContent = action === 'approve' ? 'Photo approved.' : 'Photo declined.';
     } catch (error) {
       status.textContent = error.message;
     } finally {
       approve.disabled = false;
+      decline.disabled = false;
     }
-  };
+  }
+  approve.onclick = () => reviewPhoto('approve');
+  decline.onclick = () => reviewPhoto('decline');
 }
 
 async function studentProfileView() {
@@ -3484,7 +3496,7 @@ function paintHeaderAccount() {
   avatar.className = 'header-avatar';
   avatar.innerHTML = accountGlyph;
   const student = !teacher && headerStudent?.token === authToken ? headerStudent : null;
-  const source = safeProfileImage(student?.photo?.photo);
+  const source = student?.photo?.declined ? null : safeProfileImage(student?.photo?.photo);
   if (source) {
     const image = document.createElement('img');
     image.alt = '';
