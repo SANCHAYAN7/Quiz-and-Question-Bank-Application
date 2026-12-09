@@ -244,6 +244,9 @@ const database = "https://mvaslgwhipwlonmpntuv.supabase.co";
 const publicKey = "sb_publishable_aV5cqEnDbeXmdM6nn11KTw_OoYFDbol";
 const teacherEmail = 'sanchayan.b1@gmail.com';
 let authToken = hosted ? sessionStorage.getItem('quiznexa-session') : null;
+let refreshToken = hosted ? sessionStorage.getItem('quiznexa-refresh') : null;
+let authGeneration = 0;
+let refreshInFlight;
 let teacher = false;
 
 function setStudentWatermark(email = '') {
@@ -257,24 +260,115 @@ function setStudentWatermark(email = '') {
 let teacherFactor = null;
 function tokenAal(token){try{return JSON.parse(atob(token.split('.')[1].replace(/-/g,'+').replace(/_/g,'/'))).aal;}catch{return '';}}
 
-async function supabase(path, options = {}, token = authToken) {
-  const response = await fetch(database + path, {
-    ...options,
-    headers: {
-      apikey: publicKey,
-      ...(token ? {Authorization: 'Bearer ' + token} : {}),
-      ...(options.body ? {'Content-Type': 'application/json'} : {}),
-      ...options.headers,
-    },
-  });
-  const data = response.status === 204 || response.status === 201 && !options.readBody
-    ? null : await response.json();
-  if (!response.ok) {
-    const error = new Error(data?.msg || data?.message || 'The request failed.');
-    error.status = response.status;
+function clearQuizSession() {
+  authGeneration++;
+  authToken=null;
+  refreshToken=null;
+  sessionStorage.removeItem('quiznexa-session');
+  sessionStorage.removeItem('quiznexa-refresh');
+}
+
+function saveQuizSession(value, rotation = false) {
+  const previous=authToken;
+  if (!rotation) authGeneration++;
+  authToken=value.access_token;
+  refreshToken=value.refresh_token || (rotation ? refreshToken : null);
+  sessionStorage.setItem('quiznexa-session',authToken);
+  if(refreshToken)sessionStorage.setItem('quiznexa-refresh',refreshToken);
+  else sessionStorage.removeItem('quiznexa-refresh');
+  if(rotation && previous && readinessToken===previous)readinessToken=authToken;
+  if(rotation && headerStudent?.token===previous && headerStudent)headerStudent.token=authToken;
+}
+
+function expiresSoon(token) {
+  try {
+    const segment=token.split('.')[1].replace(/-/g,'+').replace(/_/g,'/');
+    const {exp}=JSON.parse(atob(segment));
+    return Number.isFinite(exp) && exp*1000 <= Date.now()+60000;
+  } catch { return false; }
+}
+
+async function quizFetch(path,options,token) {
+  const controller=new AbortController();
+  const timer=setTimeout(()=>controller.abort(),18000);
+  try {
+    const response=await fetch(database+path,{
+      cache:'no-store',...options,
+      signal:options.signal || controller.signal,
+      headers:{
+        apikey:publicKey,
+        ...(token?{Authorization:'Bearer '+token}:{}),
+        ...(options.body?{'Content-Type':'application/json'}:{}),
+        ...options.headers,
+      },
+    });
+    const data=response.status===204 || response.status===201 && !options.readBody
+      ? null : await response.json().catch(()=>null);
+    if(!response.ok){
+      const error=Error(data?.error_description||data?.msg||data?.message||data?.error||'The request failed. Try again.');
+      error.status=response.status;
+      throw error;
+    }
+    return data;
+  } catch(error) {
+    if(error.name==='AbortError') throw Error('Quiznexa did not respond in time. Check your connection and try again.');
+    throw error;
+  } finally {clearTimeout(timer);}
+}
+
+function refreshQuizSession() {
+  const generation=authGeneration;
+  if(refreshInFlight?.generation===generation)return refreshInFlight.promise;
+  if(!refreshToken)return Promise.reject(Object.assign(Error('Your session has expired. Sign in again.'),{status:401}));
+  const task={generation};
+  task.promise=(async()=>{
+    try{
+      const value=await quizFetch('/auth/v1/token?grant_type=refresh_token',{
+        method:'POST',readBody:true,body:JSON.stringify({refresh_token:refreshToken}),
+      },null);
+      if(generation!==authGeneration || !value?.access_token || !value.refresh_token) {
+        throw Object.assign(Error('Your session has expired. Sign in again.'),{status:401});
+      }
+      saveQuizSession(value,true);
+      return authToken;
+    }catch(error){
+      if(generation===authGeneration && [400,401,403].includes(error.status)){
+        clearQuizSession();
+        throw Object.assign(Error('Your session has expired. Sign in again.'),{status:401});
+      }
+      throw error;
+    }finally{
+      if(refreshInFlight===task)refreshInFlight=null;
+    }
+  })();
+  refreshInFlight=task;
+  return task.promise;
+}
+
+async function supabase(path,options={},token=authToken) {
+  const current=Boolean(token && token===authToken);
+  const generation=authGeneration;
+  const refreshable=current && !options.keepalive && path!=='/auth/v1/logout';
+  try {
+    if(refreshable && refreshToken && expiresSoon(token))token=await refreshQuizSession();
+    try {
+      return await quizFetch(path,options,token);
+    }catch(error){
+      if(!refreshable || error.status!==401 || !refreshToken || generation!==authGeneration)throw error;
+      const fresh=authToken!==token ? authToken : await refreshQuizSession();
+      if(generation!==authGeneration || !fresh)throw error;
+      return await quizFetch(path,options,fresh);
+    }
+  }catch(error){
+    if(refreshable && error.status===401 && !session && !pendingExamSubmission &&
+       (generation===authGeneration || !authToken) && path!=='/auth/v1/user'){
+      clearQuizSession();
+      teacher=false;
+      setStudentWatermark();
+      route('Sign in',true);
+    }
     throw error;
   }
-  return data;
 }
 
 const studentLogin = /^[a-z]+\d+@quiznexa\.ai$/;
@@ -322,8 +416,7 @@ async function load() {
     const email = account.email?.toLowerCase() || '';
     teacher = email === teacherEmail && Boolean(account.email_confirmed_at);
     if (!teacher && (!studentLogin.test(email) || account.app_metadata?.role !== 'student')) {
-      authToken = null;
-      sessionStorage.removeItem('quiznexa-session');
+      clearQuizSession();
       return;
     }
     if (!teacher) setStudentWatermark(account.email);
@@ -337,8 +430,7 @@ async function load() {
   } catch (error) {
     if (error.status !== 401) throw error;
     setStudentWatermark();
-    authToken = null;
-    sessionStorage.removeItem('quiznexa-session');
+    clearQuizSession();
   }
 }
 
@@ -425,8 +517,7 @@ function signInView() {
         status.textContent = 'Could not sign in. Check your email and password.';
         return;
       }
-      authToken = account.access_token;
-      sessionStorage.setItem('quiznexa-session', authToken);
+      saveQuizSession(account);
       await load();
       if (!authToken) throw Error('This account is not registered for Quiznexa exams.');
       if (!teacher) void examAction('profile-login',{}).catch(()=>{});
@@ -503,13 +594,12 @@ async function signOut() {
   try {
     await supabase('/auth/v1/logout', {method: 'POST'});
   } finally {
-    authToken = null;
+    clearQuizSession();
     teacher = false;
     setStudentWatermark();
     readinessToken = null;
     afterSystemCheckRoute = 'My profile';
     syncHeaderAccount();
-    sessionStorage.removeItem('quiznexa-session');
     results = [];
     route('Sign in',true);
   }
@@ -1321,25 +1411,10 @@ window.addEventListener('pageshow', event => {
 });
 
 
-async function examAction(action, data, key, keepalive = false) {
-  const response = await fetch(database + '/functions/v1/quiz-exams?action=' + action, {
-    method: 'POST',
-    headers: {
-      apikey: publicKey,
-      Authorization: 'Bearer ' + authToken,
-      'Content-Type': 'application/json',
-      ...(key ? {'X-Admin-Key': key} : {}),
-    },
-    body: JSON.stringify(data),
-    keepalive,
+async function examAction(action,data,key,keepalive=false) {
+  return supabase('/functions/v1/quiz-exams?action='+encodeURIComponent(action),{
+    method:'POST',headers:key?{'X-Admin-Key':key}:undefined,body:JSON.stringify(data),keepalive,
   });
-  const outcome = await response.json();
-  if (!response.ok) {
-    const error = Error(outcome.error || outcome.message || 'The request could not be completed.');
-    error.status = response.status;
-    throw error;
-  }
-  return outcome;
 }
 
 function downloadStudentLogins(accounts) {
@@ -2937,8 +3012,7 @@ async function verifyTeacherCode(factorId,code) {
   const verified=await supabase(path+'/verify',{method:'POST',readBody:true,body:JSON.stringify({challenge_id:challenge.id,code})});
   const token=verified.access_token||verified.session?.access_token;
   if(!token||tokenAal(token)!=='aal2')throw Error('Could not confirm multi-factor authentication.');
-  authToken=token;
-  sessionStorage.setItem('quiznexa-session',token);
+  saveQuizSession({access_token:token,refresh_token:verified.refresh_token||verified.session?.refresh_token});
   await load();
 }
 
@@ -3870,7 +3944,7 @@ function examReadinessPassed(step) {
 function examReadinessView(next = 'My profile') {
   if (!authToken) return route('Sign in');
   if (teacher) return route('Teacher Profile');
-  const token = authToken;
+  const generation = authGeneration;
   readinessToken = null;
   main.innerHTML = `<section class="card narrow system-scan" aria-labelledby="system-scan-title">
     <h1 id="system-scan-title">System check</h1>
@@ -3919,7 +3993,7 @@ function examReadinessView(next = 'My profile') {
   let videoStream, audioStream, audioContext, speedRequest;
   let closed = false;
   let resolveStart;
-  const active = () => !closed && panel.isConnected && authToken === token;
+  const active = () => !closed && panel.isConnected && authGeneration === generation;
   const delay = ms => new Promise(resolve=>setTimeout(resolve,ms));
   function stopMedia() {
     videoStream?.getTracks().forEach(track=>track.stop());
@@ -4087,7 +4161,7 @@ function examReadinessView(next = 'My profile') {
           return;
         }
       }
-      readinessToken=passed ? token : null;
+      readinessToken=passed ? authToken : null;
       message.textContent=passed ? 'System check complete. You can continue to Quiznexa.' : 'Resolve the checks marked unavailable, then check again.';
       retry.disabled=false;
       proceed.disabled=!passed;
@@ -4834,14 +4908,14 @@ async function finish(){if(!session||(session.paused&&(!session.deadline||Date.n
 async function loadTeacherReport(view) {
   if (!hosted) return view();
   if (!teacher || !authToken) return route('Overview');
-  const token = authToken;
+  const generation = authGeneration;
   main.innerHTML = '<section class="card"><p role="status">Loading results…</p></section>';
   const panel = main.firstElementChild;
   try {
     const rows = [];
     for (let offset=0; ; offset+=200) {
-      const batch = await supabase('/rest/v1/quiz_results?select=student_id,subject,score,total,created&order=id.desc&limit=200&offset='+offset,{cache:'no-store'},token);
-      if (!panel.isConnected || authToken!==token) return;
+      const batch = await supabase('/rest/v1/quiz_results?select=student_id,subject,score,total,created&order=id.desc&limit=200&offset='+offset,{cache:'no-store'});
+      if (!panel.isConnected || authGeneration!==generation) return;
       rows.push(...batch);
       if (batch.length<200) break;
     }
@@ -4867,10 +4941,23 @@ if (hosted && !isQuiznexaDeviceSupported(navigator.userAgent,navigator.userAgent
     navigator.maxTouchPoints,screen.width,screen.height)) {
   main.innerHTML = '<section class="card narrow"><h1>Use a computer or tablet</h1><p>Open Quiznexa on a laptop, desktop computer or tablet to sign in and take an exam.</p></section>';
 } else {
-  load().then(() => {
-    window.addEventListener('popstate',followQuizHistory);
-    window.addEventListener('hashchange',followQuizHistory);
-    route(readQuizPath(),true);
-  }).catch(()=>main.textContent='Could not load the question bank. Refresh and try again.');
+  window.addEventListener('popstate',followQuizHistory);
+  window.addEventListener('hashchange',followQuizHistory);
+  startQuiznexa();
+
+  function startQuiznexa() {
+    main.innerHTML='<section class="card narrow"><h1>Opening Quiznexa</h1><p role="status">Checking your connection and session…</p></section>';
+    load().then(()=>route(readQuizPath(),true)).catch(()=>{
+      main.innerHTML='<section class="card narrow"><h1>Quiznexa could not connect</h1><p role="status">Check your connection, then try again in this tab.</p><div class="row actions"><button class="primary" id="retry-start">Try again</button><button id="restart-signin">Sign in again</button></div></section>';
+      main.querySelector('#retry-start').onclick=startQuiznexa;
+      main.querySelector('#restart-signin').hidden=!hosted;
+      main.querySelector('#restart-signin').onclick=()=>{
+        clearQuizSession();
+        teacher=false;
+        setStudentWatermark();
+        route('Sign in',true);
+      };
+    });
+  }
 }
 </script></html>
