@@ -219,6 +219,8 @@ header nav button:last-child:not([aria-current=true]){border-color:transparent}
 .exam-code-input textarea.code-answer{flex:1;min-width:0;height:clamp(270px,46vh,470px);min-height:0;resize:none;border:0;margin:0;padding:10px 12px;border-radius:0;overflow:auto}
 .exam-code-input textarea.code-answer:focus{outline-offset:-2px}
 @media(max-width:820px){.coding-exam-grid{grid-template-columns:1fr}.coding-question-panel{max-height:none}}
+  .profile-status-approved { color: #166534; font-weight: 600; }
+  .profile-status-draft { color: #b91c1c; font-weight: 600; }
 </style>
 <header><div><div class="brand"><span class="quiznexa-logo" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" width="40" height="40" viewBox="0 0 40 40"><defs><linearGradient id="g" x2="1" y2="1" gradientUnits="objectBoundingBox"><stop stop-color="#526dff"/><stop offset="1" stop-color="#2839b5"/></linearGradient></defs><rect width="40" height="40" rx="11" fill="url(#g)"/><circle cx="18.5" cy="18.5" r="9" fill="none" stroke="white" stroke-width="3.5"/><path d="m22 22 8 8" stroke="#b8f5dd" stroke-width="3.5" stroke-linecap="round"/></svg></span>Quiznexa</div><nav aria-label="Workspace"></nav><div class="header-controls"><button type="button" id="header-account" class="header-account" hidden></button><button type="button" id="header-session" class="header-session" hidden></button></div></div></header>
 <main id="main"></main><dialog id="editor"></dialog>
@@ -2785,7 +2787,7 @@ function studentManagementView() {
     directory.innerHTML = found.length ? `<div class="tablewrap"><table><thead><tr><th>Student</th><th>Class roll</th><th>Online status</th><th>Verification</th><th>Profile</th></tr></thead><tbody>${found.map(student => `
       <tr><td>${esc(student.name)}</td><td>${esc(student.roll)}</td>
       <td><span class="${student.online ? 'presence-online' : 'muted'}">${student.online ? '✓ Online' : 'Offline'}</span></td>
-      <td>${esc(profileStatus[student.status] || 'Not submitted')}</td>
+      <td><span class="${student.status === 'approved' ? 'profile-status-approved' : (!Object.hasOwn(profileStatus, student.status) || student.status === 'draft') ? 'profile-status-draft' : ''}">${esc(Object.hasOwn(profileStatus, student.status) ? profileStatus[student.status] : profileStatus.draft)}</span></td>
       <td><div class="row"><button type="button" data-open-profile="${esc(student.email)}">View profile</button><button type="button" data-edit-profile="${esc(student.email)}">Edit student</button></div></td></tr>`).join('')}</tbody></table></div>` : '<p>No students found.</p>';
   }
 
