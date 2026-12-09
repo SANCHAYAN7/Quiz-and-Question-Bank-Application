@@ -492,6 +492,7 @@ let cameraStarting = false;
 function stopExamCamera() {
   if (!examCamera) return;
   clearInterval(examCamera.check);
+  clearTimeout(examCamera.monitorTimer);
   examCamera.micStream?.getTracks().forEach(track => track.stop());
   if (examCamera.micContext) void examCamera.micContext.close().catch(() => {});
   examCamera.messages?.remove();
@@ -785,6 +786,150 @@ function monitorExamPhone(camera, attempt, now) {
   });
 }
 
+
+function examMonitor(action, fields = {}) {
+  return supabase('/rest/v1/rpc/quiz_exam_monitor',{
+    method:'POST',body:JSON.stringify({p_action:action,...fields}),
+  });
+}
+
+function startExamMonitoring(camera, attempt) {
+  if (attempt.monitorStarted) return;
+  attempt.monitorStarted = true;
+  let watching = false;
+  let busy = false;
+  const frame = document.createElement('canvas');
+  async function update() {
+    if (session !== attempt || examCamera !== camera || busy) return;
+    busy = true;
+    const phase = attempt.paused ? 'paused' : 'in_progress';
+    try {
+      let photo = null;
+      const video = camera.video;
+      if (watching && !attempt.paused && !document.hidden && video.readyState >= 2 && video.videoWidth &&
+          camera.stream.getVideoTracks().some(track => track.readyState === 'live')) {
+        const scale = Math.min(1,400/Math.max(video.videoWidth,video.videoHeight));
+        frame.width = Math.max(1,Math.round(video.videoWidth*scale));
+        frame.height = Math.max(1,Math.round(video.videoHeight*scale));
+        frame.getContext('2d').drawImage(video,0,0,frame.width,frame.height);
+        const image = frame.toDataURL('image/jpeg',0.58);
+        if (image.length<=48000 && safeProfileImage(image)) photo=image;
+      }
+      const reply = await examMonitor('heartbeat',{p_attempt:attempt.attemptId,p_phase:phase,p_frame:photo});
+      watching = reply.watching;
+    } catch {
+      watching = false;
+    } finally {
+      busy = false;
+      if (session === attempt && examCamera === camera) {
+        clearTimeout(camera.monitorTimer);
+        camera.monitorTimer = setTimeout(update,phase !== (attempt.paused ? 'paused' : 'in_progress') ? 0 : 5000+Math.random()*500);
+      }
+    }
+  }
+  camera.reportMonitoring = update;
+  void update();
+}
+
+function teacherLiveExamView() {
+  if (!teacher) return route('Overview');
+  main.innerHTML = `<section class="card"><h1>Live exam monitoring</h1>
+    <p>Exam status refreshes every four seconds. Open a student camera to see recent still frames.</p>
+    <p class="actions" role="status" data-monitor-events></p>
+    <p data-monitor-connection></p>
+    <div data-monitor-list class="tablewrap actions"></div>
+    <section data-monitor-camera class="student-management-section actions" hidden>
+      <div class="row spread"><h2 data-monitor-student></h2><button type="button" data-monitor-close>Close camera</button></div>
+      <p data-monitor-caption></p><img class="exam-alert-photo actions" alt="Recent student camera frame" hidden>
+    </section></section>`;
+  const panel = main.firstElementChild;
+  const list = panel.querySelector('[data-monitor-list]');
+  const events = panel.querySelector('[data-monitor-events]');
+  const connection = panel.querySelector('[data-monitor-connection]');
+  const camera = panel.querySelector('[data-monitor-camera]');
+  const caption = camera.querySelector('[data-monitor-caption]');
+  const image = camera.querySelector('img');
+  const phases = {in_progress:'Exam in progress',paused:'Paused',submitted:'Submitted',disconnected:'Connection lost'};
+  let students = [];
+  let previous = null;
+  let signature = '';
+  let selected;
+  let cameraGeneration = 0;
+  function closeCamera() {
+    selected = null;
+    cameraGeneration++;
+    camera.hidden = true;
+    image.hidden = true;
+    image.removeAttribute('src');
+  }
+  camera.querySelector('[data-monitor-close]').onclick = closeCamera;
+  list.onclick = async event => {
+    const button = event.target.closest('[data-monitor-open]');
+    if (!button) return;
+    const student = students.find(row=>row.attempt_id===button.dataset.monitorOpen);
+    if (!student || student.phase!=='in_progress') return;
+    closeCamera();
+    selected = student.attempt_id;
+    camera.hidden = false;
+    camera.querySelector('[data-monitor-student]').textContent = student.full_name;
+    caption.textContent = 'Waiting for a camera frame…';
+    camera.scrollIntoView({block:'nearest'});
+    await refreshCamera(selected, cameraGeneration);
+  };
+  async function refreshCamera(attempt, generation) {
+    if (!attempt) return;
+    try {
+      const data = await examMonitor('frame',{p_attempt:attempt});
+      if (!panel.isConnected || generation !== cameraGeneration) return;
+      const source = safeProfileImage(data.frame);
+      image.hidden = !source;
+      if (source) image.src = source;
+      else image.removeAttribute('src');
+      caption.textContent = source ? 'Camera frame · '+noticeTime(data.frame_at)+' IST' : 'Waiting for a current camera frame…';
+    } catch {
+      if (generation === cameraGeneration) {
+        image.hidden = true;
+        image.removeAttribute('src');
+        caption.textContent = 'Camera frame unavailable. Retrying…';
+      }
+    }
+  }
+  async function refresh() {
+    if (!panel.isConnected) return;
+    try {
+      students = await examMonitor('list');
+      if (!panel.isConnected) return;
+      connection.textContent = '';
+      const current = new Map(students.map(row=>[row.attempt_id,row.phase]));
+      if (previous) {
+        const changes = students.filter(row=>previous.get(row.attempt_id)!==row.phase);
+        if (changes.length) events.textContent = changes.map(row=>row.full_name+' — '+phases[row.phase]).join(' · ');
+      }
+      previous = current;
+      const key = JSON.stringify(students.map(row=>[row.attempt_id,row.phase,row.submitted_at]));
+      if (signature !== key) {
+        signature = key;
+        list.innerHTML = students.length ? `<table><thead><tr><th>Student</th><th>Exam</th><th>Status</th><th>Started (IST)</th><th>Camera</th></tr></thead>
+          <tbody>${students.map(row=>`<tr><td><strong>${esc(row.full_name)}</strong><br><small>${esc(row.student_id)}</small></td>
+          <td>${esc(row.title)}</td><td><span class="tag">${esc(phases[row.phase])}</span>
+          ${row.submitted_at ? '<br><small>'+esc(noticeTime(row.submitted_at))+'</small>' : ''}</td>
+          <td>${esc(noticeTime(row.started_at))}</td><td>${row.phase==='in_progress' ? '<button type="button" data-monitor-open="'+esc(row.attempt_id)+'">View camera</button>' : '—'}</td></tr>`).join('')}
+          </tbody></table>` : '<p>No recent exam sessions.</p>';
+      }
+      if (selected && current.get(selected)!=='in_progress') closeCamera();
+      await refreshCamera(selected,cameraGeneration);
+    } catch (error) {
+      if (panel.isConnected) {
+        closeCamera();
+        connection.textContent = 'Could not refresh monitoring. Retrying…';
+      }
+    } finally {
+      if (panel.isConnected) setTimeout(refresh,4000);
+    }
+  }
+  void refresh();
+}
+
 function teacherNotificationsView() {
   if (!teacher) return route('Overview');
   main.innerHTML = `<section class="card"><h1>Exam notifications</h1>
@@ -890,6 +1035,7 @@ function pauseExam(reason) {
   if (!examCamera || !session || session.paused) return;
   const pausedSession=session;
   session.paused=true;
+  void examCamera.reportMonitoring?.();
   examCamera.attentionNotice?.remove();
   examCamera.attentionNotice=null;
   session.remaining=Math.max(0,session.end-Date.now());
@@ -937,6 +1083,7 @@ function pauseExam(reason) {
       if (examCamera.attentionWarnings >= 3) examCamera.attentionWarnings=0;
       examCamera.lastFrame=-1;
       session.paused=false;
+      void examCamera.reportMonitoring?.();
       showQuestion();
     }catch(error){status.textContent=error.message;}
     finally{check.disabled=false;resend.disabled=false;}
@@ -3386,7 +3533,7 @@ function syncHeaderAccount() {
   }).catch(() => {});
 }
 
-function render(){syncHeaderAccount();if(hosted&&teacher&&teacherFactor&&tokenAal(authToken)!=='aal2')return teacherMfaChallengeView();syncProfilePresence();nav.innerHTML=(hosted?['Overview',...(teacher?['Question bank','Results','Student Management','Notifications','Scheduled exams']:authToken?['Scheduled exams','System check']:[]),authToken?'Sign out':'Sign in']:['Overview','Question bank','Results']).map(x=>`<button aria-current="${x===page||(x==='Teacher Profile'&&(page==='Teacher profile'||page==='Security'))||(x==='Student Management'&&['Student accounts','Exam performance','Student requests'].includes(page))}" onclick="this.textContent==='Sign out'?signOut():route(this.textContent)">${x}</button>`).join('');({'Overview':home,'Question bank':bank,'Results':historyView,'Notifications':teacherNotificationsView,'Scheduled exams':scheduledExamsView,'System check':examReadinessView,'Sign in':signInView,'Password reset':studentPasswordResetView,'Import CSV':csvImportView,'Student accounts':studentAccountsView,'Exam performance':()=>studentAccountsView('performance'),'Student requests':()=>studentAccountsView('requests'),'Teacher Profile':teacherSecurityView,'Teacher profile':teacherSecurityView,'Student Management':studentManagementView,'Security':teacherSecurityView,'My profile':studentProfileView,'Setup':setup}[page]||home)()}
+function render(){syncHeaderAccount();if(hosted&&teacher&&teacherFactor&&tokenAal(authToken)!=='aal2')return teacherMfaChallengeView();syncProfilePresence();nav.innerHTML=(hosted?['Overview',...(teacher?['Question bank','Results','Student Management','Notifications','Live exam monitoring','Scheduled exams']:authToken?['Scheduled exams','System check']:[]),authToken?'Sign out':'Sign in']:['Overview','Question bank','Results']).map(x=>`<button aria-current="${x===page||(x==='Teacher Profile'&&(page==='Teacher profile'||page==='Security'))||(x==='Student Management'&&['Student accounts','Exam performance','Student requests'].includes(page))}" onclick="this.textContent==='Sign out'?signOut():route(this.textContent)">${x}</button>`).join('');({'Overview':home,'Question bank':bank,'Results':historyView,'Notifications':teacherNotificationsView,'Live exam monitoring':teacherLiveExamView,'Scheduled exams':scheduledExamsView,'System check':examReadinessView,'Sign in':signInView,'Password reset':studentPasswordResetView,'Import CSV':csvImportView,'Student accounts':studentAccountsView,'Exam performance':()=>studentAccountsView('performance'),'Student requests':()=>studentAccountsView('requests'),'Teacher Profile':teacherSecurityView,'Teacher profile':teacherSecurityView,'Student Management':studentManagementView,'Security':teacherSecurityView,'My profile':studentProfileView,'Setup':setup}[page]||home)()}
 function home(){if(hosted&&!teacher){main.innerHTML='<section class="hero"><h1>Quiznexa exams</h1><p>Sign in with your student ID to start a camera-monitored exam.</p><button class="primary" onclick="route(\'Setup\')">' + (authToken?'Start exam':'Sign in') + '</button></section>';return;}main.innerHTML=`<section class="hero"><h1>Practice dashboard</h1><p>Build a timed quiz from your question bank.</p><button class="primary" onclick="route('Setup')">Start a quiz →</button></section><div class="stats">${[[questions.length,'Questions'],[subjects().length,'Subjects'],[results.length,'Quizzes completed']].map(([v,k])=>`<div class="stat"><b>${v}</b>${k}</div>`).join('')}</div><div class="columns"><section class="card"><h2>Your subjects</h2>${subjects().map(s=>{const n=questions.filter(q=>q.subject===s).length;return `<div class="item"><div class="row spread"><b>${esc(s)}</b><small>${n} questions</small></div><div class="line"><i style="width:${100*n/questions.length}%"></i></div></div>`}).join('')||'Add a question to get started.'}</section><section class="card"><h2>Recent results</h2>${results.slice(0,3).map(r=>`<div class="item row spread"><b>${esc(r.subject)}</b><span class="tag">${r.score} / ${r.total}</span></div>`).join('')||'<p class="muted">Finish your first quiz to see your score here.</p>'}</section></div>`}
 function bank(){if(hosted&&!teacher)return route('Overview');main.innerHTML='<div class="row spread"><h1>Question bank</h1><button class="primary" onclick="edit()">Add question</button></div><div class="toolbar"><input id="search" aria-label="Search questions" placeholder="Search by question or subject"></div><div id="list"></div>';const search=document.querySelector('#search');search.oninput=()=>list(search.value);list('');if(hosted){const action=main.querySelector('button[onclick="edit()"]');action.hidden=!teacher;action.textContent='Import CSV';action.onclick=()=>route('Import CSV')}}
 function list(term){const matches=questions.filter(q=>(q.prompt+' '+q.subject).toLowerCase().includes(term.toLowerCase()));document.querySelector('#list').innerHTML=matches.map(q=>`<article class="card question"><small>${esc(q.subject)} · ${esc(q.difficulty)}</small><h3>${esc(q.prompt)}</h3>${hosted?'':`<div class="row actions"><button onclick="edit(${q.id})">Edit</button><button onclick="removeQuestion(${q.id})">Delete</button></div>`}</article>`).join('')||'No matching questions.'}
@@ -3898,7 +4045,7 @@ function scheduledExamJoin(exam) {
   main.innerHTML = `<section class="card narrow"><h1>${esc(exam.title)}</h1>
     <form class="actions"><label>4-digit exam code <input name="code" type="password" inputmode="numeric" minlength="4" maxlength="4" pattern="[0-9]{4}" autocomplete="off" required></label>
     <button class="primary actions">Verify ID and start</button>
-    <p>Camera and microphone checks run on this device. Audio is not recorded or uploaded. A possible phone detection sends a snapshot to the teacher.</p>
+    <p>Camera and microphone checks run on this device. While the teacher is monitoring, recent camera frames are shared with the teacher. Audio is not recorded or uploaded. A possible phone detection sends a snapshot to the teacher.</p>
     <p id="camera-status" role="status"></p></form>
     <button type="button" onclick="route('Scheduled exams')">Back to schedule</button></section>`;
   const form = main.querySelector('form');
@@ -3943,9 +4090,9 @@ function scheduledExamJoin(exam) {
   };
 }
 
-function setupForm(){main.innerHTML=`<section class="card narrow"><h2>Set up your quiz</h2><form id="setup"><label for="subject">Subject</label><select id="subject">${options(['All',...subjects()])}</select><label for="difficulty">Difficulty</label><select id="difficulty">${options(['All','Easy','Medium','Hard'])}</select><label for="count">Number of questions</label><input type="number" id="count" value="5" min="1" required><p id="available" class="muted"></p>${hosted?'<button class="primary actions">Begin camera exam →</button><p class="muted">Camera exams require sign-in. Camera and microphone checks run on this device. Audio is not recorded or uploaded. If a possible phone is detected, a snapshot is sent to your teacher for review.</p><p role="status" id="camera-status"></p>':'<button class="primary actions">Begin practice →</button>'}</form></section>`;const form=document.querySelector('#setup'),{subject,difficulty,count}=form.elements;const pool=()=>questions.filter(q=>(subject.value==='All'||q.subject===subject.value)&&(difficulty.value==='All'||q.difficulty===difficulty.value));function update(){let n=pool().length;count.max=hosted?Math.min(n,100):n;document.querySelector('#available').textContent=n+' available · 30 seconds per question'}form.onchange=update;update();let checking=false;form.onsubmit=async e=>{e.preventDefault();if(cameraStarting||checking)return;const monitored=hosted;if(monitored){checking=true;const status=form.querySelector('#camera-status');status.textContent='Checking exam eligibility…';try{const {state}=await examAction('exam-status',{});if(!form.isConnected)return;if(state!=='available'){examAccessMessage(state);return;}}catch(error){status.textContent=error.message;return;}finally{checking=false;}}const items=pool();for(let i=items.length-1;i>0;i--){let j=Math.floor(Math.random()*(i+1));[items[i],items[j]]=[items[j],items[i]]}let chosen=items.slice(0,Number(count.value));if(!chosen.length)return;const attemptId=hosted?crypto.randomUUID():null;if(monitored&&!teacher){checking=true;try{if(!await verifyLiveExamId(form,attemptId)||!form.isConnected)return;}finally{checking=false;}}if(monitored&&!await startExamCamera(form))return;if(monitored&&!teacher){checking=true;try{const assigned=await examAction('exam-start',{attemptId,subject:subject.value,difficulty:difficulty.value,count:Number(count.value)});if(!Array.isArray(assigned.questions)||!assigned.questions.length)throw Error('No exam questions were assigned. Try again.');chosen=assigned.questions;if(!form.isConnected){stopExamCamera();return;}}catch(error){stopExamCamera();form.querySelector('#camera-status').textContent=error.message;return;}finally{checking=false;}}session={attemptId,items:chosen,subject:subject.value,answers:Array(chosen.length).fill(0),index:0,end:Date.now()+30000*chosen.length};showQuestion();timer=setInterval(tick,250);if(examCamera)examCamera.check=setInterval(checkExamCamera,250)}}
+function setupForm(){main.innerHTML=`<section class="card narrow"><h2>Set up your quiz</h2><form id="setup"><label for="subject">Subject</label><select id="subject">${options(['All',...subjects()])}</select><label for="difficulty">Difficulty</label><select id="difficulty">${options(['All','Easy','Medium','Hard'])}</select><label for="count">Number of questions</label><input type="number" id="count" value="5" min="1" required><p id="available" class="muted"></p>${hosted?'<button class="primary actions">Begin camera exam →</button><p class="muted">Camera exams require sign-in. Camera and microphone checks run on this device. While the teacher is monitoring, recent camera frames are shared with the teacher. Audio is not recorded or uploaded. If a possible phone is detected, a snapshot is sent to your teacher for review.</p><p role="status" id="camera-status"></p>':'<button class="primary actions">Begin practice →</button>'}</form></section>`;const form=document.querySelector('#setup'),{subject,difficulty,count}=form.elements;const pool=()=>questions.filter(q=>(subject.value==='All'||q.subject===subject.value)&&(difficulty.value==='All'||q.difficulty===difficulty.value));function update(){let n=pool().length;count.max=hosted?Math.min(n,100):n;document.querySelector('#available').textContent=n+' available · 30 seconds per question'}form.onchange=update;update();let checking=false;form.onsubmit=async e=>{e.preventDefault();if(cameraStarting||checking)return;const monitored=hosted;if(monitored){checking=true;const status=form.querySelector('#camera-status');status.textContent='Checking exam eligibility…';try{const {state}=await examAction('exam-status',{});if(!form.isConnected)return;if(state!=='available'){examAccessMessage(state);return;}}catch(error){status.textContent=error.message;return;}finally{checking=false;}}const items=pool();for(let i=items.length-1;i>0;i--){let j=Math.floor(Math.random()*(i+1));[items[i],items[j]]=[items[j],items[i]]}let chosen=items.slice(0,Number(count.value));if(!chosen.length)return;const attemptId=hosted?crypto.randomUUID():null;if(monitored&&!teacher){checking=true;try{if(!await verifyLiveExamId(form,attemptId)||!form.isConnected)return;}finally{checking=false;}}if(monitored&&!await startExamCamera(form))return;if(monitored&&!teacher){checking=true;try{const assigned=await examAction('exam-start',{attemptId,subject:subject.value,difficulty:difficulty.value,count:Number(count.value)});if(!Array.isArray(assigned.questions)||!assigned.questions.length)throw Error('No exam questions were assigned. Try again.');chosen=assigned.questions;if(!form.isConnected){stopExamCamera();return;}}catch(error){stopExamCamera();form.querySelector('#camera-status').textContent=error.message;return;}finally{checking=false;}}session={attemptId,items:chosen,subject:subject.value,answers:Array(chosen.length).fill(0),index:0,end:Date.now()+30000*chosen.length};showQuestion();timer=setInterval(tick,250);if(examCamera)examCamera.check=setInterval(checkExamCamera,250)}}
 function tick(){if(!session)return;if(session.paused){if(session.deadline && Date.now()>=session.deadline)finish();return;}const seconds=Math.max(0,Math.ceil((session.end-Date.now())/1000));document.querySelector('.clock').textContent=Math.floor(seconds/60)+':'+String(seconds%60).padStart(2,'0');if(!seconds)finish()}
-function showQuestion(){if(examCamera&&!teacher&&session.attemptId&&!examCamera.messages)startStudentExamMessages(examCamera);const {items,index,answers}=session,q=items[index];main.innerHTML=`<section class="card narrow exam-paper"><div class="row spread"><span class="tag">${esc(q.subject)} · ${esc(q.difficulty)}</span><div class="row"><b class="clock" aria-label="Time left"></b>${hosted && !teacher ? '<button type="button" onclick="exitHostedExam()">Exit and submit</button>' : ''}</div></div><div class="line"><i style="width:${100*(index+1)/items.length}%"></i></div><p class="muted">Question ${index+1} of ${items.length}</p><h2>${esc(q.prompt)}</h2>${keys.map((k,i)=>`<button class="option" aria-pressed="${answers[index]===i+1}" onclick="choose(${i+1})"><b>${k.toUpperCase()}</b>${esc(q[k])}</button>`).join('')}<div class="row spread actions"><small>You can leave a question unanswered.</small><button class="primary" onclick="advance()">${index===items.length-1?'Submit quiz':'Next question →'}</button></div></section>`;tick()}
+function showQuestion(){if(examCamera&&!teacher&&session.attemptId){if(!examCamera.messages)startStudentExamMessages(examCamera);startExamMonitoring(examCamera,session);}const {items,index,answers}=session,q=items[index];main.innerHTML=`<section class="card narrow exam-paper"><div class="row spread"><span class="tag">${esc(q.subject)} · ${esc(q.difficulty)}</span><div class="row"><b class="clock" aria-label="Time left"></b>${hosted && !teacher ? '<button type="button" onclick="exitHostedExam()">Exit and submit</button>' : ''}</div></div><div class="line"><i style="width:${100*(index+1)/items.length}%"></i></div><p class="muted">Question ${index+1} of ${items.length}</p><h2>${esc(q.prompt)}</h2>${keys.map((k,i)=>`<button class="option" aria-pressed="${answers[index]===i+1}" onclick="choose(${i+1})"><b>${k.toUpperCase()}</b>${esc(q[k])}</button>`).join('')}<div class="row spread actions"><small>You can leave a question unanswered.</small><button class="primary" onclick="advance()">${index===items.length-1?'Submit quiz':'Next question →'}</button></div></section>`;tick()}
 function choose(answer){session.answers[session.index]=answer;document.querySelectorAll('.option').forEach((el,i)=>el.setAttribute('aria-pressed',i+1===answer))}
 function advance(){if(session.index+1===session.items.length)finish();else{session.index++;showQuestion()}}
 async function finish(){if(!session||(session.paused&&(!session.deadline||Date.now()<session.deadline)))return;const s=session;session=null;clearInterval(timer);stopExamCamera();if(hosted){showExamSubmission(s);return;}const total=s.items.length,score=s.items.filter((q,i)=>q.correct===s.answers[i]).length;main.innerHTML='<p>Saving result…</p>';let saveMessage = '';if(!hosted||authToken){try{await post('/result',{subject:s.subject,total,score});await load()}catch{saveMessage='<p>Your score could not be saved.</p>'}}else{saveMessage='<p><button onclick="route(\'Sign in\')">Sign in</button> to save future scores.</p>'}main.innerHTML=`<section class="hero"><h1>${score} / ${total}</h1><p>${pct({total,score})}% correct · ${total-score} incorrect or skipped</p><button class="primary" onclick="route('Setup')">Practice again</button></section>${saveMessage}<h2 class="actions">Answer review</h2>${s.items.map((q,i)=>`<article class="card question"><span class="tag">${s.answers[i]===q.correct?'Correct':s.answers[i]?'Incorrect':'Skipped'}</span><h3>${esc(q.prompt)}</h3><p>Your answer: ${s.answers[i]?esc(q[keys[s.answers[i]-1]]):'Skipped'}</p><p>Correct answer: ${esc(q[keys[q.correct-1]])}</p></article>`).join('')}`}
