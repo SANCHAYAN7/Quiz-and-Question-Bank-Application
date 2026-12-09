@@ -313,7 +313,8 @@ async function load() {
       teacherFactor=(account.factors||[]).find(factor=>factor.status==='verified'&&factor.factor_type==='totp')||null;
       if(!teacherFactor||tokenAal(authToken)!=='aal2')return;
     }
-    questions = teacher ? await supabase(examQuestionPath) : (await examAction('exam-catalog',{})).questions;
+    if (!teacher) return;
+    questions = await supabase(examQuestionPath);
 
   } catch (error) {
     if (error.status !== 401) throw error;
@@ -414,10 +415,7 @@ function signInView() {
       const requested = requestedAfterSignIn;
       requestedAfterSignIn = null;
       if (teacher) route(requested && (teacherRoutes.has(requested) || requested === 'Scheduled exams') ? requested : 'Teacher Profile',true);
-      else {
-        route('System check',true);
-        if (requested === 'Scheduled exams' || requested === 'Setup') examReadinessView(requested);
-      }
+      else route(requested === 'Scheduled exams' || requested === 'Setup' ? requested : 'My profile',true);
     } catch (error) {
       status.textContent = error.message;
     } finally {
@@ -491,6 +489,7 @@ async function signOut() {
     teacher = false;
     setStudentWatermark();
     readinessToken = null;
+    afterSystemCheckRoute = 'My profile';
     syncHeaderAccount();
     sessionStorage.removeItem('quiznexa-session');
     results = [];
@@ -3683,6 +3682,11 @@ function route(next, replace = false) {
       replace = true;
     }
   }
+  if (studentNeedsSystemCheck() && next !== 'System check') {
+    afterSystemCheckRoute = next === 'Sign in' || next === 'Password reset' ? 'My profile' : next;
+    next = 'System check';
+    replace = true;
+  }
   clearInterval(timer);
   stopExamCamera();
   session = null;
@@ -3768,7 +3772,17 @@ function syncHeaderAccount() {
   }).catch(() => {});
 }
 
-function render(){syncHeaderAccount();const sessionButton=document.getElementById('header-session');sessionButton.hidden=!hosted;sessionButton.textContent=authToken?'Sign out':'Sign in';sessionButton.onclick=authToken?signOut:()=>route('Sign in');if(hosted&&teacher&&(!teacherFactor||tokenAal(authToken)!=='aal2')){
+function render(){const sessionButton=document.getElementById('header-session');sessionButton.hidden=!hosted;sessionButton.textContent=authToken?'Sign out':'Sign in';sessionButton.onclick=authToken?signOut:()=>route('Sign in');
+if (studentNeedsSystemCheck()) {
+  nav.replaceChildren();
+  accountButton.hidden=true;
+  accountButton.replaceChildren();
+  page='System check';
+  writeQuizPath(page,true);
+  return examReadinessView(afterSystemCheckRoute);
+}
+syncHeaderAccount();
+if(hosted&&teacher&&(!teacherFactor||tokenAal(authToken)!=='aal2')){
   nav.replaceChildren();
   accountButton.hidden=true;
   writeQuizPath('Teacher Profile',true);
@@ -3809,6 +3823,11 @@ function examAccessMessage(state) {
 }
 
 let readinessToken = null;
+let afterSystemCheckRoute = 'My profile';
+
+function studentNeedsSystemCheck() {
+  return Boolean(hosted && authToken && !teacher && readinessToken !== authToken);
+}
 
 const examMinimumDownloadMbps = 2;
 
@@ -4037,8 +4056,21 @@ function examReadinessView(next = 'My profile') {
         passed=false;
         show(entries[1],'failed','Unavailable');
       }
+      if (passed) {
+        try {
+          message.textContent='Loading the exam catalog…';
+          const catalog=await examAction('exam-catalog',{});
+          if (!active()) return;
+          questions=catalog.questions;
+        } catch {
+          if (!active()) return;
+          message.textContent='Could not contact Quiznexa. Check your connection and try again.';
+          retry.disabled=false;
+          return;
+        }
+      }
       readinessToken=passed ? token : null;
-      message.textContent=passed ? 'System check complete. Camera and microphone tests passed.' : 'Resolve the checks marked unavailable, then check again.';
+      message.textContent=passed ? 'System check complete. You can continue to Quiznexa.' : 'Resolve the checks marked unavailable, then check again.';
       retry.disabled=false;
       proceed.disabled=!passed;
     } finally {
@@ -4049,7 +4081,9 @@ function examReadinessView(next = 'My profile') {
 
 function requireExamReadiness(next) {
   if (!hosted || teacher || (readinessToken === authToken && examReadinessSteps.every(examReadinessPassed))) return true;
-  examReadinessView(next);
+  readinessToken=null;
+  afterSystemCheckRoute=next;
+  route('System check',true);
   return false;
 }
 
