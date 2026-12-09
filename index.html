@@ -397,7 +397,13 @@ function signInView() {
       await load();
       if (!authToken) throw Error('This account is not registered for Quiznexa exams.');
       if (!teacher) void examAction('profile-login',{}).catch(()=>{});
-      route(teacher ? 'Teacher profile' : 'System check');
+      const requested = requestedAfterSignIn;
+      requestedAfterSignIn = null;
+      if (teacher) route(requested && (teacherRoutes.has(requested) || requested === 'Scheduled exams') ? requested : 'Teacher Profile',true);
+      else {
+        route('System check',true);
+        if (requested === 'Scheduled exams' || requested === 'Setup') examReadinessView(requested);
+      }
     } catch (error) {
       status.textContent = error.message;
     } finally {
@@ -3476,18 +3482,61 @@ function showExamSubmission(attempt, afterSubmit) {
   void send();
 }
 
-function route(next) {
-  if (pendingExamSubmission) return;
-  if (session && hosted && authToken && !teacher) {
-    endHostedExam(() => route(next));
+const quizRoutes = new Map([["Overview",""],["Question bank","question-bank"],["Results","results"],["Student Management","students"],["Student accounts","students/accounts"],["Exam performance","students/performance"],["Student requests","students/requests"],["Notifications","notifications"],["Live exam monitoring","live-monitoring"],["Scheduled exams","scheduled-exams"],["Teacher Profile","teacher/profile"],["My profile","my-profile"],["Sign in","sign-in"],["Password reset","password-reset"],["Import CSV","question-bank/import"],["Setup","exam/setup"],["System check","system-check"]]);
+const teacherRoutes = new Set(['Question bank','Results','Student Management','Student accounts','Exam performance','Student requests','Notifications','Live exam monitoring','Teacher Profile','Import CSV']);
+const studentRoutes = new Set(['My profile','System check']);
+let requestedAfterSignIn;
+
+function readQuizPath() {
+  const slug = location.hash.replace(/^#\/?/,'').replace(/\/$/,'');
+  return [...quizRoutes].find(([,path]) => path === slug)?.[0] || 'Overview';
+}
+
+function writeQuizPath(next, replace) {
+  const path = quizRoutes.get(next);
+  const hash = path ? '#/'+path : '';
+  if (location.hash !== hash) history[replace ? 'replaceState' : 'pushState'](null,'',location.pathname+location.search+hash);
+}
+
+function route(next, replace = false) {
+  if (pendingExamSubmission) {
+    writeQuizPath(page,true);
     return;
   }
-  if (session && !confirm('Leave this unfinished quiz?')) return;
+  if (session && hosted && authToken && !teacher) {
+    writeQuizPath(page,true);
+    endHostedExam(() => route(next,replace));
+    return;
+  }
+  if (session && !confirm('Leave this unfinished quiz?')) {
+    writeQuizPath(page,true);
+    return;
+  }
+  if (next === 'Teacher profile' || next === 'Security') next = 'Teacher Profile';
+  if (!quizRoutes.has(next)) next = 'Overview';
+  if (hosted) {
+    const protectedPage = teacherRoutes.has(next) || studentRoutes.has(next) || ['Scheduled exams','Setup'].includes(next);
+    if (!authToken && protectedPage) {
+      requestedAfterSignIn = next;
+      next = 'Sign in';
+      replace = true;
+    } else if ((teacherRoutes.has(next) && !teacher) || (studentRoutes.has(next) && teacher)) {
+      next = 'Overview';
+      replace = true;
+    }
+  }
   clearInterval(timer);
   stopExamCamera();
-  session=null;
-  page=next;
+  session = null;
+  page = next;
+  writeQuizPath(page,replace);
   render();
+}
+
+function followQuizHistory() {
+  const next = readQuizPath();
+  if (next !== page) route(next,true);
+  else writeQuizPath(page,true);
 }
 
 const accountButton = document.getElementById('header-account');
@@ -3634,8 +3683,7 @@ function requireExamReadiness(next) {
 async function setup() {
   if (!hosted) return setupForm();
   if (!authToken) {
-    page = 'Sign in';
-    return render();
+    return route('Sign in',true);
   }
   if (!requireExamReadiness('Setup')) return;
   main.innerHTML = '<section class="card narrow"><p role="status">Checking exam eligibility…</p></section>';
@@ -4137,6 +4185,10 @@ if (hosted && !isQuiznexaDeviceSupported(navigator.userAgent,navigator.userAgent
     navigator.maxTouchPoints,screen.width,screen.height)) {
   main.innerHTML = '<section class="card narrow"><h1>Use a computer or tablet</h1><p>Open Quiznexa on a laptop, desktop computer or tablet to sign in and take an exam.</p></section>';
 } else {
-  load().then(render).catch(()=>main.textContent='Could not load the question bank. Refresh and try again.');
+  load().then(() => {
+    window.addEventListener('popstate',followQuizHistory);
+    window.addEventListener('hashchange',followQuizHistory);
+    route(readQuizPath(),true);
+  }).catch(()=>main.textContent='Could not load the question bank. Refresh and try again.');
 }
 </script></html>
