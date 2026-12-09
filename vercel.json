@@ -29,5 +29,7 @@
         }
       ]
     }
-  ]
+  ],
+  "buildCommand": "mkdir -p site-output/vendor && cp index.html site-output/index.html && cp vendor/qrcode.min.js site-output/vendor/qrcode.min.js",
+  "outputDirectory": "site-output"
 }
