@@ -292,7 +292,7 @@ async function load() {
     if (!teacher) setStudentWatermark(account.email);
     if(teacher){
       teacherFactor=(account.factors||[]).find(factor=>factor.status==='verified'&&factor.factor_type==='totp')||null;
-      if(teacherFactor&&tokenAal(authToken)!=='aal2')return;
+      if(!teacherFactor||tokenAal(authToken)!=='aal2')return;
     }
     questions = teacher ? await supabase(examQuestionPath) : (await examAction('exam-catalog',{})).questions;
     if (teacher) {
@@ -3040,7 +3040,7 @@ function teacherMfaEnroll(panel) {
         submit.disabled=true;
         try{
           await verifyTeacherCode(enrollment.id,form.elements.namedItem('code').value.trim());
-          if(panel.isConnected)panel.textContent='Teacher MFA is enabled.';
+          if(panel.isConnected)route('Teacher Profile',true);
         }catch(error){notice.textContent=error.message;}
         finally{submit.disabled=false;}
       };
@@ -3048,6 +3048,11 @@ function teacherMfaEnroll(panel) {
       status.textContent=error.message;
     } finally {button.disabled=false;}
   };
+}
+
+function teacherMfaSetupRequired() {
+  main.innerHTML='<section class="card narrow"><h1>Set up teacher verification</h1><p>Use an authenticator app to verify your account before opening student records, exam results or camera monitoring.</p><div class="actions" id="required-teacher-mfa"></div></section>';
+  teacherMfaEnroll(main.querySelector('#required-teacher-mfa'));
 }
 
 function teacherSecurityView() {
@@ -3749,7 +3754,13 @@ function syncHeaderAccount() {
   }).catch(() => {});
 }
 
-function render(){syncHeaderAccount();const sessionButton=document.getElementById('header-session');sessionButton.hidden=!hosted;sessionButton.textContent=authToken?'Sign out':'Sign in';sessionButton.onclick=authToken?signOut:()=>route('Sign in');if(hosted&&teacher&&teacherFactor&&tokenAal(authToken)!=='aal2'){nav.replaceChildren();return teacherMfaChallengeView();}syncProfilePresence();nav.innerHTML=(hosted?['Overview',...(teacher?['Question bank','Results','Student Management','Notifications','Live exam monitoring','Scheduled exams']:authToken?['Scheduled exams','System check']:[])]:['Overview','Question bank','Results']).map(x=>`<button aria-current="${x===page||(x==='Teacher Profile'&&(page==='Teacher profile'||page==='Security'))||(x==='Student Management'&&['Student accounts','Exam performance','Student requests'].includes(page))}" onclick="route(this.textContent)">${x}</button>`).join('');({'Overview':home,'Question bank':bank,'Results':historyView,'Notifications':teacherNotificationsView,'Live exam monitoring':teacherLiveExamView,'Scheduled exams':scheduledExamsView,'System check':examReadinessView,'Sign in':signInView,'Password reset':studentPasswordResetView,'Import CSV':csvImportView,'Student accounts':studentAccountsView,'Exam performance':()=>studentAccountsView('performance'),'Student requests':()=>studentAccountsView('requests'),'Teacher Profile':teacherSecurityView,'Teacher profile':teacherSecurityView,'Student Management':studentManagementView,'Security':teacherSecurityView,'My profile':studentProfileView,'Setup':setup}[page]||home)()}
+function render(){syncHeaderAccount();const sessionButton=document.getElementById('header-session');sessionButton.hidden=!hosted;sessionButton.textContent=authToken?'Sign out':'Sign in';sessionButton.onclick=authToken?signOut:()=>route('Sign in');if(hosted&&teacher&&(!teacherFactor||tokenAal(authToken)!=='aal2')){
+  nav.replaceChildren();
+  accountButton.hidden=true;
+  writeQuizPath('Teacher Profile',true);
+  page='Teacher Profile';
+  return teacherFactor ? teacherMfaChallengeView() : teacherMfaSetupRequired();
+}syncProfilePresence();nav.innerHTML=(hosted?['Overview',...(teacher?['Question bank','Results','Student Management','Notifications','Live exam monitoring','Scheduled exams']:authToken?['Scheduled exams','System check']:[])]:['Overview','Question bank','Results']).map(x=>`<button aria-current="${x===page||(x==='Teacher Profile'&&(page==='Teacher profile'||page==='Security'))||(x==='Student Management'&&['Student accounts','Exam performance','Student requests'].includes(page))}" onclick="route(this.textContent)">${x}</button>`).join('');({'Overview':home,'Question bank':bank,'Results':historyView,'Notifications':teacherNotificationsView,'Live exam monitoring':teacherLiveExamView,'Scheduled exams':scheduledExamsView,'System check':examReadinessView,'Sign in':signInView,'Password reset':studentPasswordResetView,'Import CSV':csvImportView,'Student accounts':studentAccountsView,'Exam performance':()=>studentAccountsView('performance'),'Student requests':()=>studentAccountsView('requests'),'Teacher Profile':teacherSecurityView,'Teacher profile':teacherSecurityView,'Student Management':studentManagementView,'Security':teacherSecurityView,'My profile':studentProfileView,'Setup':setup}[page]||home)()}
 function home(){if(hosted&&!teacher){main.innerHTML='<section class="hero"><h1>Quiznexa exams</h1><p>Sign in with your student ID to start a camera-monitored exam.</p><button class="primary" onclick="route(\'Setup\')">' + (authToken?'Start exam':'Sign in') + '</button></section>';return;}main.innerHTML=`<section class="hero"><h1>Practice dashboard</h1><p>Build a timed quiz from your question bank.</p><button class="primary" onclick="route('Setup')">Start a quiz →</button></section><div class="stats">${[[questions.length,'Questions'],[subjects().length,'Subjects'],[results.length,'Quizzes completed']].map(([v,k])=>`<div class="stat"><b>${v}</b>${k}</div>`).join('')}</div><div class="columns"><section class="card"><h2>Your subjects</h2>${subjects().map(s=>{const n=questions.filter(q=>q.subject===s).length;return `<div class="item"><div class="row spread"><b>${esc(s)}</b><small>${n} questions</small></div><div class="line"><i style="width:${100*n/questions.length}%"></i></div></div>`}).join('')||'Add a question to get started.'}</section><section class="card"><h2>Recent results</h2>${results.slice(0,3).map(r=>`<div class="item row spread"><b>${esc(r.subject)}</b><span class="tag">${r.score} / ${r.total}</span></div>`).join('')||'<p class="muted">Finish your first quiz to see your score here.</p>'}</section></div>`}
 function bank(){if(hosted&&!teacher)return route('Overview');main.innerHTML='<div class="row spread"><h1>Question bank</h1><button class="primary" onclick="edit()">Add question</button></div><div class="toolbar"><input id="search" aria-label="Search questions" placeholder="Search by question or subject"></div><div id="list"></div>';const search=document.querySelector('#search');search.oninput=()=>list(search.value);list('');if(hosted){const action=main.querySelector('button[onclick="edit()"]');action.hidden=!teacher;action.textContent='Import CSV';action.onclick=()=>route('Import CSV')}}
 function list(term){const matches=questions.filter(q=>(q.prompt+' '+q.subject).toLowerCase().includes(term.toLowerCase()));document.querySelector('#list').innerHTML=matches.map(q=>`<article class="card question"><small>${esc(q.subject)} · ${esc(q.difficulty)}</small><h3>${esc(q.prompt)}</h3>${hosted?'':`<div class="row actions"><button onclick="edit(${q.id})">Edit</button><button onclick="removeQuestion(${q.id})">Delete</button></div>`}</article>`).join('')||'No matching questions.'}
