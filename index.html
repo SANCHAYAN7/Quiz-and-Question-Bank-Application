@@ -3482,7 +3482,7 @@ function showExamSubmission(attempt, afterSubmit) {
   void send();
 }
 
-const quizRoutes = new Map([["Overview",""],["Question bank","question-bank"],["Results","results"],["Student Management","students"],["Student accounts","students/accounts"],["Exam performance","students/performance"],["Student requests","students/requests"],["Notifications","notifications"],["Live exam monitoring","live-monitoring"],["Scheduled exams","scheduled-exams"],["Teacher Profile","teacher/profile"],["My profile","my-profile"],["Sign in","sign-in"],["Password reset","password-reset"],["Import CSV","question-bank/import"],["Setup","exam/setup"],["System check","system-check"]]);
+const quizRoutes = new Map([["Overview","overview"],["Question bank","question-bank"],["Results","results"],["Student Management","students"],["Student accounts","students/accounts"],["Exam performance","students/performance"],["Student requests","students/requests"],["Notifications","notifications"],["Live exam monitoring","live-monitoring"],["Scheduled exams","scheduled-exams"],["Teacher Profile","teacher/profile"],["My profile","my-profile"],["Sign in","sign-in"],["Password reset","password-reset"],["Import CSV","question-bank/import"],["Setup","exam/setup"],["System check","system-check"]]);
 const teacherRoutes = new Set(['Question bank','Results','Student Management','Student accounts','Exam performance','Student requests','Notifications','Live exam monitoring','Teacher Profile','Import CSV']);
 const studentRoutes = new Set(['My profile','System check']);
 let requestedAfterSignIn;
