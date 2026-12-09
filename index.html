@@ -480,7 +480,7 @@ async function signOut() {
     syncHeaderAccount();
     sessionStorage.removeItem('quiznexa-session');
     results = [];
-    route('Overview');
+    route('Sign in',true);
   }
 }
 
@@ -3489,6 +3489,7 @@ let requestedAfterSignIn;
 
 function readQuizPath() {
   const slug = location.hash.replace(/^#\/?/,'').replace(/\/$/,'');
+  if (!slug && hosted && !authToken) return 'Sign in';
   return [...quizRoutes].find(([,path]) => path === slug)?.[0] || 'Overview';
 }
 
