@@ -3810,10 +3810,17 @@ function examAccessMessage(state) {
 
 let readinessToken = null;
 
+const examMinimumDownloadMbps = 2;
+
+function measuredDownloadMbps(bytes, milliseconds) {
+  return (bytes*8)/(Math.max(1,milliseconds)*1000);
+}
+
 const examReadinessSteps = [
   {label:'Secure connection',detail:'Confirms the browser is using a secure context.',check:()=>window.isSecureContext===true},
   {label:'Exam tab focus',detail:'Checks that the exam tab is visible and active.',check:()=>!document.hidden && document.hasFocus()},
   {label:'Media support',detail:'Checks whether the browser can request device permissions.',check:()=>typeof navigator.mediaDevices?.getUserMedia==='function'},
+  {label:'Network speed',detail:'Measures download speed from Quiznexa. The minimum is 2 Mbps.',device:'network',check:()=>navigator.onLine!==false},
   {label:'Live camera',detail:'Opens the camera and checks that the browser receives video frames.',device:'camera',check:()=>Boolean(document.createElement('canvas').getContext('2d'))},
   {label:'Live microphone',detail:'Checks for a live audio signal while you read the sentence aloud.',device:'microphone',check:()=>typeof (window.AudioContext || window.webkitAudioContext)==='function'},
   {label:'Secure exam session',detail:'Checks support for creating a unique exam attempt ID.',check:()=>typeof window.crypto?.randomUUID==='function'},
@@ -3872,7 +3879,7 @@ function examReadinessView(next = 'My profile') {
   const speech = media.querySelector('[data-scan-speech]');
   const micStatus = media.querySelector('[data-scan-mic-status]');
   const meter = media.querySelector('meter');
-  let videoStream, audioStream, audioContext;
+  let videoStream, audioStream, audioContext, speedRequest;
   let closed = false;
   let resolveStart;
   const active = () => !closed && panel.isConnected && authToken === token;
@@ -3886,6 +3893,7 @@ function examReadinessView(next = 'My profile') {
   }
   function cleanup() {
     closed=true;
+    speedRequest?.abort();
     resolveStart?.();
     observer.disconnect();
     window.removeEventListener('pagehide',cleanup);
@@ -3902,6 +3910,34 @@ function examReadinessView(next = 'My profile') {
       throw Error('System check closed.');
     }
     return stream;
+  }
+
+  async function checkExamNetwork(entry) {
+    const details = entry.querySelector('p');
+    let highest = 0;
+    for (let attempt=0; attempt<2 && active(); attempt++) {
+      const controller = new AbortController();
+      speedRequest=controller;
+      const timeout = setTimeout(()=>controller.abort(),10000);
+      try {
+        const started=performance.now();
+        const response=await fetch('/network-check.bin?sample='+crypto.randomUUID(),{cache:'no-store',signal:controller.signal});
+        if (!response.ok) throw Error('Could not reach the speed-test file.');
+        const bytes=(await response.arrayBuffer()).byteLength;
+        if (bytes!==524288) throw Error('Unexpected speed-test file size.');
+        highest=Math.max(highest,measuredDownloadMbps(bytes,performance.now()-started));
+        if (highest>=examMinimumDownloadMbps) break;
+      } catch {
+      } finally {
+        clearTimeout(timeout);
+        if(speedRequest===controller) speedRequest=null;
+      }
+    }
+    if (!active()) return false;
+    details.textContent=highest>0
+      ? highest.toFixed(2)+' Mbps measured · Minimum '+examMinimumDownloadMbps+' Mbps'
+      : 'Speed could not be measured. Check your connection and try again.';
+    return highest>=examMinimumDownloadMbps;
   }
 
   async function checkLiveCamera() {
@@ -3987,12 +4023,13 @@ function examReadinessView(next = 'My profile') {
         await delay(1750);
         if (!active()) return;
         const supported = examReadinessPassed(step);
-        const ok = step.device==='camera' ? await checkLiveCamera() :
+        const ok = step.device==='network' ? supported && await checkExamNetwork(entries[index]) :
+          step.device==='camera' ? await checkLiveCamera() :
           step.device==='microphone' ? supported && await checkLiveMicrophone() : supported;
         if (!active()) return;
         const result = ok && supported;
         passed = passed && result;
-        show(entries[index],result?'passed':'failed',result?'Passed':'Unavailable');
+        show(entries[index],result?'passed':'failed',result?'Passed':step.device==='network'?'Failed':'Unavailable');
         progress.value=index+1;
         count.textContent=(index+1)+' / '+examReadinessSteps.length;
       }
