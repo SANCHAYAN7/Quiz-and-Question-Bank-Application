@@ -4408,6 +4408,21 @@ function readScheduledCsv(csv) {
 }
 
 
+function addCodingTestCase(container) {
+  const list=container.querySelector('[data-test-cases]');
+  if(list.children.length>=10)return;
+  const fields=document.createElement('fieldset');
+  fields.className='actions';
+  fields.innerHTML=`<legend>Test case</legend>
+    <div class="profile-form-fields">
+      <label>Input (stdin) <textarea rows="3" maxlength="2000" data-test-input></textarea></label>
+      <label>Expected output <textarea rows="3" maxlength="2000" data-test-output></textarea></label>
+    </div>
+    <button type="button">Remove test case</button>`;
+  fields.querySelector('button').onclick=()=>fields.remove();
+  list.append(fields);
+}
+
 function addScheduledQuestion(set) {
   const list=set.querySelector('[data-builder-questions]');
   if (list.children.length>=30) return;
@@ -4422,17 +4437,25 @@ function addScheduledQuestion(set) {
     <label>Question text <textarea data-q="prompt" maxlength="4000" rows="3"></textarea></label>
     <div data-mcq-editor class="profile-form-fields">
       ${keys.map(k=>`<label>Option ${k.toUpperCase()} <input data-q="${k}" maxlength="1000"></label>`).join('')}
-      <label>Correct option <select data-q="correct">${keys.map((k,i)=>`<option value="${i+1}">${k.toUpperCase()}</option>`).join('')}</select></label>
+      <label>Correct option <select data-q="correct"><option value="">Select the correct option</option>${keys.map((k,i)=>`<option value="${i+1}">${k.toUpperCase()}</option>`).join('')}</select></label>
     </div>
     <label data-code-editor hidden>Language <input data-q="language" list="scheduled-code-languages" maxlength="60" placeholder="For example Python, C or C++"></label>
-    <label data-rubric-editor hidden>Expected answer, test cases or marking notes <textarea data-q="rubric" maxlength="4000" rows="3"></textarea></label>`;
+    <label data-rubric-editor hidden>Reference answer or marking notes <textarea data-q="rubric" maxlength="4000" rows="3"></textarea></label>
+    <div data-coding-cases hidden>
+      <h3>Coding test cases</h3><p>Add up to 10 cases. Input and expected output are visible only to the teacher.</p>
+      <div data-test-cases></div>
+      <button type="button" class="actions" data-add-case>Add test case</button>
+    </div>`;
   const type=block.querySelector('[data-q="type"]');
   type.onchange=()=>{
     block.querySelector('[data-mcq-editor]').hidden=type.value!=='mcq';
     block.querySelector('[data-code-editor]').hidden=type.value!=='coding';
     block.querySelector('[data-rubric-editor]').hidden=type.value==='mcq';
+    block.querySelector('[data-coding-cases]').hidden=type.value!=='coding';
   };
   block.querySelector('[data-remove-question]').onclick=()=>block.remove();
+  const cases=block.querySelector('[data-coding-cases]');
+  cases.querySelector('[data-add-case]').onclick=()=>addCodingTestCase(cases);
   list.append(block);
 }
 
@@ -4464,9 +4487,16 @@ function readScheduledSets(builder) {
       if(type==='mcq'){
         const options=Object.fromEntries(keys.map(k=>[k,value(k)]));
         if(keys.some(k=>!options[k]))throw Error('Enter all four MCQ options in '+label+'.');
-        return {type,prompt,marks,...options,correct:Number(value('correct'))};
+        const correct=Number(value('correct'));
+        if (!correct) throw Error('Select the correct MCQ answer in '+label+'.');
+        return {type,prompt,marks,...options,correct};
       }
-      return {type,prompt,marks,language:type==='coding'?value('language'):'',rubric:value('rubric')};
+      const testCases=type==='coding' ? [...block.querySelector('[data-test-cases]').children].map(test=>({
+        input:test.querySelector('[data-test-input]').value,
+        output:test.querySelector('[data-test-output]').value,
+      })) : [];
+      return {type,prompt,marks,language:type==='coding'?value('language'):'',rubric:value('rubric'),
+        ...(testCases.length ? {test_cases:testCases} : {})};
     });
     if(!label || !questions.length)throw Error('Each set needs a name and at least one question.');
     return {label,questions};
@@ -4474,6 +4504,20 @@ function readScheduledSets(builder) {
   if(!sets.length)throw Error('Add at least one question set.');
   if(new Set(sets.map(set=>set.label.toLowerCase())).size!==sets.length)throw Error('Choose a different name for every set.');
   return sets;
+}
+
+function scheduledCodingMarking(question,index,results) {
+  const cases=question.test_cases;
+  if (!Array.isArray(cases) || !cases.length) return '';
+  return `<div><p><strong>Test case review</strong></p><p>Mark the outcome for each case. Quiznexa calculates marks from the fraction passed.</p>
+    ${cases.map((test,caseIndex)=>`<fieldset class="actions"><legend>Case ${caseIndex+1}</legend>
+      <p>Input</p><pre class="scheduled-answer">${esc(test.input||'—')}</pre>
+      <p>Expected output</p><pre class="scheduled-answer">${esc(test.output||'—')}</pre>
+      <label>Outcome <select name="case-${index}-${caseIndex}" required>
+        <option value="">Select outcome</option>
+        <option value="pass" ${results?.[caseIndex]===true?'selected':''}>Pass</option>
+        <option value="fail" ${results?.[caseIndex]===false?'selected':''}>Fail</option>
+      </select></label></fieldset>`).join('')}</div>`;
 }
 
 async function showScheduledSubmission(panel,row,onSaved) {
@@ -4494,7 +4538,8 @@ async function showScheduledSubmission(panel,row,onSaved) {
           `<p><strong>Student answer${question.language?' · '+esc(question.language):''}</strong></p>
           <pre class="scheduled-answer">${esc(typeof answer==='string'&&answer ? answer : 'Unanswered')}</pre>
           ${question.rubric?'<p><strong>Marking notes</strong></p><pre class="scheduled-answer">'+esc(question.rubric)+'</pre>':''}
-          <label>Marks awarded <input name="q${index}" type="number" min="0" max="${question.marks}" step="1" value="${data.grades?.[index] ?? ''}" required></label>`}
+          ${scheduledCodingMarking(question,index,data.case_results?.[index]) ||
+            `<label>Marks awarded <input name="q${index}" type="number" min="0" max="${question.marks}" step="1" value="${data.grades?.[index] ?? ''}" required></label>`}`}
           </article>`;
       }).join('')}
       ${written?'<button class="primary actions">Save marks</button>':''}<p role="status"></p></form>`;
@@ -4505,10 +4550,11 @@ async function showScheduledSubmission(panel,row,onSaved) {
       const status=form.querySelector('[role="status"]');
       const button=form.querySelector('button');
       const fields=new FormData(form);
-      const grades=data.questions.map((question,index)=>question.type==='mcq'?null:Number(fields.get('q'+index)));
+      const grades=data.questions.map((question,index)=>question.type==='mcq'||question.test_cases?.length?null:Number(fields.get('q'+index)));
+      const caseResults=data.questions.map((question,index)=>question.test_cases?.map((_,caseIndex)=>fields.get('case-'+index+'-'+caseIndex)==='pass') ?? null);
       button.disabled=true;
       try{
-        const saved=await scheduledExamAction('grade',{attempt_id:row.attempt_id,grades});
+        const saved=await scheduledExamAction('grade',{attempt_id:row.attempt_id,grades,case_results:caseResults});
         status.textContent='Marks saved: '+saved.score+'/'+row.total+'.';
         if(panel.isConnected)void onSaved();
       }catch(error){status.textContent=error.message;}
