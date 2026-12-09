@@ -295,13 +295,7 @@ async function load() {
       if(!teacherFactor||tokenAal(authToken)!=='aal2')return;
     }
     questions = teacher ? await supabase(examQuestionPath) : (await examAction('exam-catalog',{})).questions;
-    if (teacher) {
-      for (let offset = 0; ; offset += 200) {
-        const batch = await supabase('/rest/v1/quiz_results?select=id,student_id,subject,score,total,created&order=id.desc&limit=200&offset=' + offset);
-        results.push(...batch);
-        if (batch.length < 200) break;
-      }
-    }
+
   } catch (error) {
     if (error.status !== 401) throw error;
     setStudentWatermark();
@@ -381,7 +375,7 @@ function signInView() {
     buttons.forEach(button => button.disabled = true);
     try {
       const email = String(fields.get('email')).trim().toLowerCase();
-      if (email !== teacherEmail && !studentLogin.test(email)) throw Error('Use your name-and-roll ID, such as rajankumar1@quiznexa.ai.');
+      if (email !== teacherEmail && !studentLogin.test(email)) throw Error('Use your name-and-roll ID, ending in @quiznexa.ai.');
       const path = '/auth/v1/token?grant_type=password';
       const account = await supabase(path, {
         method: 'POST', readBody: true,
@@ -3675,6 +3669,7 @@ function route(next, replace = false) {
   session = null;
   closeTeacherExamVideo?.();
   closeTeacherExamVideo = null;
+  if (hosted && next!==page) results=[];
   page = next;
   writeQuizPath(page,replace);
   render();
@@ -3742,7 +3737,7 @@ function syncHeaderAccount() {
   if (!authToken || teacher || !hosted || headerStudent?.token === authToken) return;
   const entry = {token:authToken};
   headerStudent = entry;
-  void examAction('profile',{}).then(({student}) => {
+  void supabase('/rest/v1/rpc/quiz_my_header',{method:'POST',body:'{}'}).then(student => {
     if (headerStudent !== entry || authToken !== entry.token || teacher) return;
     entry.identity = student;
     paintHeaderAccount();
@@ -3760,8 +3755,8 @@ function render(){syncHeaderAccount();const sessionButton=document.getElementByI
   writeQuizPath('Teacher Profile',true);
   page='Teacher Profile';
   return teacherFactor ? teacherMfaChallengeView() : teacherMfaSetupRequired();
-}syncProfilePresence();nav.innerHTML=(hosted?['Overview',...(teacher?['Question bank','Results','Student Management','Notifications','Live exam monitoring','Scheduled exams']:authToken?['Scheduled exams','System check']:[])]:['Overview','Question bank','Results']).map(x=>`<button aria-current="${x===page||(x==='Teacher Profile'&&(page==='Teacher profile'||page==='Security'))||(x==='Student Management'&&['Student accounts','Exam performance','Student requests'].includes(page))}" onclick="route(this.textContent)">${x}</button>`).join('');({'Overview':home,'Question bank':bank,'Results':historyView,'Notifications':teacherNotificationsView,'Live exam monitoring':teacherLiveExamView,'Scheduled exams':scheduledExamsView,'System check':examReadinessView,'Sign in':signInView,'Password reset':studentPasswordResetView,'Import CSV':csvImportView,'Student accounts':studentAccountsView,'Exam performance':()=>studentAccountsView('performance'),'Student requests':()=>studentAccountsView('requests'),'Teacher Profile':teacherSecurityView,'Teacher profile':teacherSecurityView,'Student Management':studentManagementView,'Security':teacherSecurityView,'My profile':studentProfileView,'Setup':setup}[page]||home)()}
-function home(){if(hosted&&!teacher){main.innerHTML='<section class="hero"><h1>Quiznexa exams</h1><p>Sign in with your student ID to start a camera-monitored exam.</p><button class="primary" onclick="route(\'Setup\')">' + (authToken?'Start exam':'Sign in') + '</button></section>';return;}main.innerHTML=`<section class="hero"><h1>Practice dashboard</h1><p>Build a timed quiz from your question bank.</p><button class="primary" onclick="route('Setup')">Start a quiz →</button></section><div class="stats">${[[questions.length,'Questions'],[subjects().length,'Subjects'],[results.length,'Quizzes completed']].map(([v,k])=>`<div class="stat"><b>${v}</b>${k}</div>`).join('')}</div><div class="columns"><section class="card"><h2>Your subjects</h2>${subjects().map(s=>{const n=questions.filter(q=>q.subject===s).length;return `<div class="item"><div class="row spread"><b>${esc(s)}</b><small>${n} questions</small></div><div class="line"><i style="width:${100*n/questions.length}%"></i></div></div>`}).join('')||'Add a question to get started.'}</section><section class="card"><h2>Recent results</h2>${results.slice(0,3).map(r=>`<div class="item row spread"><b>${esc(r.subject)}</b><span class="tag">${r.score} / ${r.total}</span></div>`).join('')||'<p class="muted">Finish your first quiz to see your score here.</p>'}</section></div>`}
+}syncProfilePresence();nav.innerHTML=(hosted?['Overview',...(teacher?['Question bank','Results','Student Management','Notifications','Live exam monitoring','Scheduled exams']:authToken?['Scheduled exams','System check']:[])]:['Overview','Question bank','Results']).map(x=>`<button aria-current="${x===page||(x==='Teacher Profile'&&(page==='Teacher profile'||page==='Security'))||(x==='Student Management'&&['Student accounts','Exam performance','Student requests'].includes(page))}" onclick="route(this.textContent)">${x}</button>`).join('');({'Overview':home,'Question bank':bank,'Results':()=>loadTeacherReport(historyView),'Notifications':teacherNotificationsView,'Live exam monitoring':teacherLiveExamView,'Scheduled exams':scheduledExamsView,'System check':examReadinessView,'Sign in':signInView,'Password reset':studentPasswordResetView,'Import CSV':csvImportView,'Student accounts':studentAccountsView,'Exam performance':()=>loadTeacherReport(()=>studentAccountsView('performance')),'Student requests':()=>studentAccountsView('requests'),'Teacher Profile':teacherSecurityView,'Teacher profile':teacherSecurityView,'Student Management':studentManagementView,'Security':teacherSecurityView,'My profile':studentProfileView,'Setup':setup}[page]||home)()}
+function home(){if(hosted&&!teacher){main.innerHTML='<section class="hero"><h1>Quiznexa exams</h1><p>Sign in with your student ID to start a camera-monitored exam.</p><button class="primary" onclick="route(\'Setup\')">' + (authToken?'Start exam':'Sign in') + '</button></section>';return;}main.innerHTML=`<section class="hero"><h1>Practice dashboard</h1><p>Build a timed quiz from your question bank.</p><button class="primary" onclick="route('Setup')">Start a quiz →</button></section><div class="stats">${[[questions.length,'Questions'],[subjects().length,'Subjects'],...(!hosted?[[results.length,'Quizzes completed']]:[])].map(([v,k])=>`<div class="stat"><b>${v}</b>${k}</div>`).join('')}</div><div class="columns"><section class="card"><h2>Your subjects</h2>${subjects().map(s=>{const n=questions.filter(q=>q.subject===s).length;return `<div class="item"><div class="row spread"><b>${esc(s)}</b><small>${n} questions</small></div><div class="line"><i style="width:${100*n/questions.length}%"></i></div></div>`}).join('')||'Add a question to get started.'}</section><section class="card"><h2>Recent results</h2>${hosted ? '<button onclick="route(\'Results\')">Open results</button>' : results.slice(0,3).map(r=>`<div class="item row spread"><b>${esc(r.subject)}</b><span class="tag">${r.score} / ${r.total}</span></div>`).join('')||'<p class="muted">Finish your first quiz to see your score here.</p>'}</section></div>`}
 function bank(){if(hosted&&!teacher)return route('Overview');main.innerHTML='<div class="row spread"><h1>Question bank</h1><button class="primary" onclick="edit()">Add question</button></div><div class="toolbar"><input id="search" aria-label="Search questions" placeholder="Search by question or subject"></div><div id="list"></div>';const search=document.querySelector('#search');search.oninput=()=>list(search.value);list('');if(hosted){const action=main.querySelector('button[onclick="edit()"]');action.hidden=!teacher;action.textContent='Import CSV';action.onclick=()=>route('Import CSV')}}
 function list(term){const matches=questions.filter(q=>(q.prompt+' '+q.subject).toLowerCase().includes(term.toLowerCase()));document.querySelector('#list').innerHTML=matches.map(q=>`<article class="card question"><small>${esc(q.subject)} · ${esc(q.difficulty)}</small><h3>${esc(q.prompt)}</h3>${hosted?'':`<div class="row actions"><button onclick="edit(${q.id})">Edit</button><button onclick="removeQuestion(${q.id})">Delete</button></div>`}</article>`).join('')||'No matching questions.'}
 async function removeQuestion(id){if(confirm('Delete this question?')){await post('/delete',{id});await load();list(document.querySelector('#search').value)}}
@@ -4322,6 +4317,26 @@ function showQuestion(){if(examCamera&&!teacher&&session.attemptId){if(!examCame
 function choose(answer){session.answers[session.index]=answer;document.querySelectorAll('.option').forEach((el,i)=>el.setAttribute('aria-pressed',i+1===answer))}
 function advance(){if(session.index+1===session.items.length)finish();else{session.index++;showQuestion()}}
 async function finish(){if(!session||(session.paused&&(!session.deadline||Date.now()<session.deadline)))return;const s=session;session=null;clearInterval(timer);stopExamCamera();if(hosted){showExamSubmission(s);return;}const total=s.items.length,score=s.items.filter((q,i)=>q.correct===s.answers[i]).length;main.innerHTML='<p>Saving result…</p>';let saveMessage = '';if(!hosted||authToken){try{await post('/result',{subject:s.subject,total,score});await load()}catch{saveMessage='<p>Your score could not be saved.</p>'}}else{saveMessage='<p><button onclick="route(\'Sign in\')">Sign in</button> to save future scores.</p>'}main.innerHTML=`<section class="hero"><h1>${score} / ${total}</h1><p>${pct({total,score})}% correct · ${total-score} incorrect or skipped</p><button class="primary" onclick="route('Setup')">Practice again</button></section>${saveMessage}<h2 class="actions">Answer review</h2>${s.items.map((q,i)=>`<article class="card question"><span class="tag">${s.answers[i]===q.correct?'Correct':s.answers[i]?'Incorrect':'Skipped'}</span><h3>${esc(q.prompt)}</h3><p>Your answer: ${s.answers[i]?esc(q[keys[s.answers[i]-1]]):'Skipped'}</p><p>Correct answer: ${esc(q[keys[q.correct-1]])}</p></article>`).join('')}`}
+async function loadTeacherReport(view) {
+  if (!hosted) return view();
+  if (!teacher || !authToken) return route('Overview');
+  const token = authToken;
+  main.innerHTML = '<section class="card"><p role="status">Loading results…</p></section>';
+  const panel = main.firstElementChild;
+  try {
+    const rows = [];
+    for (let offset=0; ; offset+=200) {
+      const batch = await supabase('/rest/v1/quiz_results?select=student_id,subject,score,total,created&order=id.desc&limit=200&offset='+offset,{cache:'no-store'},token);
+      if (!panel.isConnected || authToken!==token) return;
+      rows.push(...batch);
+      if (batch.length<200) break;
+    }
+    results=rows;
+    view();
+  } catch (error) {
+    if (panel.isConnected) panel.querySelector('[role="status"]').textContent=error.message;
+  }
+}
 function historyView(){if(hosted&&!teacher)return route('Overview');main.innerHTML=`<div class="row spread"><h1>Quiz results</h1>${hosted?'<button onclick="exportResults()">Export CSV ↓</button>':'<a class="button" href="/results.csv">Export CSV ↓</a>'}</div><section class="card actions">${results.length?`<h2>Recent scores</h2><div class="chart">${results.slice(0,8).reverse().map(r=>`<div class="bar" style="height:${Math.max(2,pct(r)*.8)}px"><small>${pct(r)}%</small></div>`).join('')}</div><div class="tablewrap"><table><thead><tr>${hosted?'<th>Student ID</th>':''}<th>Subject</th><th>Score</th><th>Accuracy</th><th>Date (UTC)</th></tr></thead><tbody>${results.map(r=>`<tr>${hosted?`<td>${esc(r.student_id||'—')}</td>`:''}<td>${esc(r.subject)}</td><td>${r.score}/${r.total}</td><td>${pct(r)}%</td><td>${esc(r.created)}</td></tr>`).join('')}</tbody></table></div>`:'<h2>No results yet</h2><p>Complete a quiz to see your score and review your progress.</p><button class="primary actions" onclick="route(\'Setup\')">Start a quiz</button>'}</section>`}
 function isQuiznexaDeviceSupported(agent, mobile, touchPoints, screenWidth, screenHeight) {
   if (/Smart-TV|HbbTV|Tizen|Web0S|WebOS|GoogleTV|Android TV|AFT[BMS]|Xbox|PlayStation|Nintendo|Watch(?:OS)?/i.test(agent)) return false;
