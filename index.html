@@ -196,6 +196,11 @@ header nav button:last-child:not([aria-current=true]){border-color:transparent}
 .scan-state{font-size:.85rem;font-weight:700}
 @keyframes scan-spin{to{transform:rotate(360deg)}}
 @media(prefers-reduced-motion:reduce){[data-scan-step="running"] .scan-icon{animation:none}}
+.system-media[hidden],.system-media [hidden]{display:none}
+.system-media{background:#f6f9ff}
+.system-media video{display:block;width:min(100%,520px);max-height:42vh;object-fit:contain;border-radius:12px;background:#14213a;margin:12px 0}
+.system-media blockquote{margin:10px 0;padding:10px 14px;border-left:3px solid #526dff;background:#edf2ff;font-weight:700}
+.system-media meter{display:block;width:100%;height:20px}
 </style>
 <header><div><div class="brand"><span class="quiznexa-logo" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" width="40" height="40" viewBox="0 0 40 40"><defs><linearGradient id="g" x2="1" y2="1" gradientUnits="objectBoundingBox"><stop stop-color="#526dff"/><stop offset="1" stop-color="#2839b5"/></linearGradient></defs><rect width="40" height="40" rx="11" fill="url(#g)"/><circle cx="18.5" cy="18.5" r="9" fill="none" stroke="white" stroke-width="3.5"/><path d="m22 22 8 8" stroke="#b8f5dd" stroke-width="3.5" stroke-linecap="round"/></svg></span>Quiznexa</div><nav aria-label="Workspace"></nav><div class="header-controls"><button type="button" id="header-account" class="header-account" hidden></button><button type="button" id="header-session" class="header-session" hidden></button></div></div></header>
 <main id="main"></main><dialog id="editor"></dialog>
@@ -3808,9 +3813,9 @@ let readinessToken = null;
 const examReadinessSteps = [
   {label:'Secure connection',detail:'Confirms the browser is using a secure context.',check:()=>window.isSecureContext===true},
   {label:'Exam tab focus',detail:'Checks that the exam tab is visible and active.',check:()=>!document.hidden && document.hasFocus()},
-  {label:'Camera and microphone access',detail:'Checks whether the browser can request device permissions.',check:()=>typeof navigator.mediaDevices?.getUserMedia==='function'},
-  {label:'Camera frame processing',detail:'Checks the image processing required for ID and camera monitoring.',check:()=>Boolean(document.createElement('canvas').getContext('2d'))},
-  {label:'Microphone processing',detail:'Checks whether the browser supports local audio analysis.',check:()=>typeof (window.AudioContext || window.webkitAudioContext)==='function'},
+  {label:'Media support',detail:'Checks whether the browser can request device permissions.',check:()=>typeof navigator.mediaDevices?.getUserMedia==='function'},
+  {label:'Live camera',detail:'Opens the camera and checks that the browser receives video frames.',device:'camera',check:()=>Boolean(document.createElement('canvas').getContext('2d'))},
+  {label:'Live microphone',detail:'Checks for a live audio signal while you read the sentence aloud.',device:'microphone',check:()=>typeof (window.AudioContext || window.webkitAudioContext)==='function'},
   {label:'Secure exam session',detail:'Checks support for creating a unique exam attempt ID.',check:()=>typeof window.crypto?.randomUUID==='function'},
 ];
 
@@ -3830,7 +3835,20 @@ function examReadinessView(next = 'My profile') {
     <ol class="system-steps">${examReadinessSteps.map(({label,detail})=>`<li data-scan-step="pending">
       <span class="scan-icon" aria-hidden="true"></span><div><strong>${esc(label)}</strong><p>${esc(detail)}</p></div><span class="scan-state">Waiting</span>
     </li>`).join('')}</ol>
-    <p class="muted">Camera and microphone permissions are requested when you start an exam. Close other windows and switch off extensions before continuing. Quiznexa cannot see extensions or pop-ups that leave the tab focused.</p>
+    <section class="card actions system-media" data-scan-media hidden aria-label="Camera and microphone test">
+      <h2>Camera and microphone test</h2>
+      <button type="button" class="primary" data-scan-start>Start camera and microphone test</button>
+      <p data-scan-camera-status role="status"></p>
+      <video muted playsinline autoplay hidden aria-label="Live camera preview"></video>
+      <div data-scan-speech hidden>
+        <p>Read this sentence aloud in your normal voice.</p>
+        <blockquote>My camera and microphone are ready for the Quiznexa exam.</blockquote>
+        <label>Microphone level <meter min="0" max="100" value="0"></meter></label>
+        <p data-scan-mic-status role="status"></p>
+      </div>
+      <p class="muted">The check runs on this device. It does not record or upload your video or audio.</p>
+    </section>
+    <p class="muted">Close other windows and switch off extensions before continuing. Quiznexa cannot see extensions or pop-ups that leave this tab focused.</p>
     <div class="row actions"><button type="button" data-check-again disabled>Check again</button>
     <button type="button" class="primary" data-check-continue disabled>Continue to profile</button></div></section>`;
   const panel = main.firstElementChild;
@@ -3847,28 +3865,148 @@ function examReadinessView(next = 'My profile') {
     entry.dataset.scanStep = state;
     entry.querySelector('.scan-state').textContent = label;
   }
+  const media = panel.querySelector('[data-scan-media]');
+  const start = media.querySelector('[data-scan-start]');
+  const preview = media.querySelector('video');
+  const cameraStatus = media.querySelector('[data-scan-camera-status]');
+  const speech = media.querySelector('[data-scan-speech]');
+  const micStatus = media.querySelector('[data-scan-mic-status]');
+  const meter = media.querySelector('meter');
+  let videoStream, audioStream, audioContext;
+  let closed = false;
+  let resolveStart;
+  const active = () => !closed && panel.isConnected && authToken === token;
+  const delay = ms => new Promise(resolve=>setTimeout(resolve,ms));
+  function stopMedia() {
+    videoStream?.getTracks().forEach(track=>track.stop());
+    audioStream?.getTracks().forEach(track=>track.stop());
+    preview.srcObject=null;
+    preview.hidden=true;
+    if (audioContext && audioContext.state!=='closed') void audioContext.close().catch(()=>{});
+  }
+  function cleanup() {
+    closed=true;
+    resolveStart?.();
+    observer.disconnect();
+    window.removeEventListener('pagehide',cleanup);
+    stopMedia();
+  }
+  const observer = new MutationObserver(()=>{if(!panel.isConnected)cleanup();});
+  observer.observe(main,{childList:true});
+  window.addEventListener('pagehide',cleanup,{once:true});
+
+  async function getTestStream(constraints) {
+    const stream = await navigator.mediaDevices.getUserMedia(constraints);
+    if (!active()) {
+      stream.getTracks().forEach(track=>track.stop());
+      throw Error('System check closed.');
+    }
+    return stream;
+  }
+
+  async function checkLiveCamera() {
+    media.hidden=false;
+    message.textContent='Start the live camera and microphone test below.';
+    await new Promise(resolve=>{
+      resolveStart=resolve;
+      start.onclick=()=>{
+        start.hidden=true;
+        try {
+          const Audio = window.AudioContext || window.webkitAudioContext;
+          if (Audio) {
+            audioContext = new Audio();
+            void audioContext.resume().catch(()=>{});
+          }
+        } catch {}
+        resolve();
+      };
+    });
+    if (!active()) return false;
+    message.textContent='Checking live camera…';
+    cameraStatus.textContent='Allow camera access in your browser.';
+    try {
+      videoStream=await getTestStream({video:{facingMode:'user'},audio:false});
+      preview.srcObject=videoStream;
+      preview.hidden=false;
+      await preview.play();
+      for (let wait=0; active() && !preview.videoWidth && wait<20; wait++) await delay(100);
+      if (!active()) return false;
+      if (!preview.videoWidth || !videoStream.getVideoTracks().some(track=>track.readyState==='live')) throw Error('No video frames.');
+      cameraStatus.textContent='Camera is receiving a live image.';
+      return true;
+    } catch {
+      if (active()) cameraStatus.textContent='Camera could not be checked. Allow camera access and try again.';
+      return false;
+    }
+  }
+
+  async function checkLiveMicrophone() {
+    speech.hidden=false;
+    micStatus.textContent='Allow microphone access, then read the sentence aloud.';
+    if (!audioContext) {
+      micStatus.textContent='Audio processing is unavailable in this browser.';
+      return false;
+    }
+    try {
+      audioStream=await getTestStream({video:false,audio:{echoCancellation:true,noiseSuppression:true}});
+      await audioContext.resume();
+      if (!active()) return false;
+      const input=audioContext.createMediaStreamSource(audioStream);
+      const analyser=audioContext.createAnalyser();
+      analyser.fftSize=2048;
+      input.connect(analyser);
+      const samples=new Float32Array(analyser.fftSize);
+      const deadline=performance.now()+12000;
+      let voiceSamples=0;
+      micStatus.textContent='Listening for microphone input…';
+      while(active() && performance.now()<deadline) {
+        analyser.getFloatTimeDomainData(samples);
+        const rms=Math.sqrt(samples.reduce((sum,value)=>sum+value*value,0)/samples.length);
+        meter.value=Math.min(100,Math.round(rms*400));
+        if (rms>=0.018) voiceSamples++;
+        if (voiceSamples>=5) {
+          micStatus.textContent='Microphone signal detected.';
+          return true;
+        }
+        await delay(100);
+      }
+      if (active()) micStatus.textContent='No clear microphone signal detected. Check the microphone and try again.';
+    } catch {
+      if (active()) micStatus.textContent='Microphone could not be checked. Allow access and try again.';
+    }
+    return false;
+  }
+
   void (async () => {
     let passed = true;
-    for (const [index,step] of examReadinessSteps.entries()) {
-      if (!panel.isConnected || authToken!==token) return;
-      show(entries[index],'running','Checking…');
-      message.textContent = 'Checking '+step.label.toLowerCase()+'…';
-      await new Promise(resolve=>setTimeout(resolve,1750));
-      if (!panel.isConnected || authToken!==token) return;
-      const ok = examReadinessPassed(step);
-      passed = passed && ok;
-      show(entries[index],ok?'passed':'failed',ok?'Passed':'Unavailable');
-      progress.value = index+1;
-      count.textContent = (index+1)+' / '+examReadinessSteps.length;
+    try {
+      for (const [index,step] of examReadinessSteps.entries()) {
+        if (!active()) return;
+        show(entries[index],'running','Checking…');
+        message.textContent = 'Checking '+step.label.toLowerCase()+'…';
+        await delay(1750);
+        if (!active()) return;
+        const supported = examReadinessPassed(step);
+        const ok = step.device==='camera' ? await checkLiveCamera() :
+          step.device==='microphone' ? supported && await checkLiveMicrophone() : supported;
+        if (!active()) return;
+        const result = ok && supported;
+        passed = passed && result;
+        show(entries[index],result?'passed':'failed',result?'Passed':'Unavailable');
+        progress.value=index+1;
+        count.textContent=(index+1)+' / '+examReadinessSteps.length;
+      }
+      if (!examReadinessPassed(examReadinessSteps[1])) {
+        passed=false;
+        show(entries[1],'failed','Unavailable');
+      }
+      readinessToken=passed ? token : null;
+      message.textContent=passed ? 'System check complete. Camera and microphone tests passed.' : 'Resolve the checks marked unavailable, then check again.';
+      retry.disabled=false;
+      proceed.disabled=!passed;
+    } finally {
+      cleanup();
     }
-    if (!examReadinessPassed(examReadinessSteps[1])) {
-      passed = false;
-      show(entries[1],'failed','Unavailable');
-    }
-    readinessToken = passed ? token : null;
-    message.textContent = passed ? 'System check complete.' : 'Resolve the checks marked unavailable, then check again.';
-    retry.disabled = false;
-    proceed.disabled = !passed;
   })();
 }
 
