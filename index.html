@@ -463,11 +463,8 @@ function loadLoginCaptcha() {
   return loginCaptchaScript;
 }
 
-function signInView() {
-  main.innerHTML = '<section class="card"><h1>Sign in to Quiznexa</h1><p>Students use their name-and-roll ID and assigned password. Teachers use their verified account.</p><form class="actions" id="sign-in"><label>Email <input name="email" type="email" autocomplete="email" required></label><label>Password <input name="password" type="password" autocomplete="current-password" minlength="6" required></label><div class="actions" id="login-captcha" hidden></div><div class="row actions"><button class="primary">Sign in</button><button type="button" id="forgot-password">Request password reset</button></div><p class="actions" id="auth-status" role="status"></p></form></section>';
-  document.querySelector('#forgot-password').onclick = () => route('Password reset');
-  const loginForm = document.querySelector('#sign-in');
-  const captcha = loginForm.querySelector('#login-captcha');
+function mountAuthCaptcha(form, action) {
+  const captcha = form.querySelector('[data-auth-captcha]');
   const siteKey = document.querySelector('meta[name="quiznexa-turnstile-site-key"]').content.trim();
   let widget;
   let widgetId;
@@ -479,13 +476,13 @@ function signInView() {
       widget = api;
       widgetId = widget.render(captcha, {
         sitekey: siteKey,
-        action: 'login',
+        action,
         callback: token => {captchaToken = token;},
         'expired-callback': () => {captchaToken = null;},
         'error-callback': () => {captchaToken = null; return false;},
       });
     }).catch(error => {
-      if (loginForm.isConnected) loginForm.querySelector('#auth-status').textContent = error.message;
+      if (form.isConnected) form.querySelector('[role="status"]').textContent = error.message;
     });
     const observer = new MutationObserver(() => {
       if (captcha.isConnected) return;
@@ -494,11 +491,27 @@ function signInView() {
     });
     observer.observe(main,{childList:true});
   }
+  return {
+    ready: () => !siteKey || Boolean(captchaToken),
+    fields: () => captchaToken ? {gotrue_meta_security:{captcha_token:captchaToken}} : {},
+    reset() {
+      if (!form.isConnected || widgetId == null) return;
+      captchaToken = null;
+      widget.reset(widgetId);
+    },
+  };
+}
+
+function signInView() {
+  main.innerHTML = '<section class="card"><h1>Sign in to Quiznexa</h1><p>Students use their name-and-roll ID and assigned password. Teachers use their verified account.</p><form class="actions" id="sign-in"><label>Email <input name="email" type="email" autocomplete="email" required></label><label>Password <input name="password" type="password" autocomplete="current-password" minlength="6" required></label><div class="actions" data-auth-captcha hidden></div><div class="row actions"><button class="primary">Sign in</button><button type="button" id="forgot-password">Request password reset</button></div><p class="actions" id="auth-status" role="status"></p></form></section>';
+  document.querySelector('#forgot-password').onclick = () => route('Password reset');
+  const loginForm = document.querySelector('#sign-in');
+  const captcha = mountAuthCaptcha(loginForm, 'login');
   loginForm.onsubmit = async event => {
     event.preventDefault();
     const form = event.currentTarget;
     const status = document.querySelector('#auth-status');
-    if (siteKey && !captchaToken) {
+    if (!captcha.ready()) {
       status.textContent = 'Complete the CAPTCHA before signing in.';
       return;
     }
@@ -512,7 +525,7 @@ function signInView() {
       const account = await supabase(path, {
         method: 'POST', readBody: true,
         body: JSON.stringify({email,password:fields.get('password'),
-          ...(captchaToken ? {gotrue_meta_security:{captcha_token:captchaToken}} : {}),
+          ...captcha.fields(),
         }),
       }, null);
       if (!account?.access_token) {
@@ -530,10 +543,7 @@ function signInView() {
     } catch (error) {
       status.textContent = error.message;
     } finally {
-      if (siteKey && form.isConnected && widgetId != null) {
-        captchaToken = null;
-        widget.reset(widgetId);
-      }
+      captcha.reset();
       buttons.forEach(button => button.disabled = false);
     }
   };
@@ -3168,6 +3178,7 @@ function teacherSecurityView() {
       <label>Current password <input type="password" name="current" autocomplete="current-password" required></label>
       <label>New password <input type="password" name="password" autocomplete="new-password" minlength="12" maxlength="72" required></label>
       <label>Confirm new password <input type="password" name="confirmation" autocomplete="new-password" minlength="12" maxlength="72" required></label>
+      <div class="actions" data-auth-captcha hidden></div>
       <button class="primary actions">Change teacher password</button><p role="status"></p>
     </form>
     <section class="actions"><h2>Teacher MFA</h2><div id="teacher-mfa-settings"></div></section>
@@ -3178,21 +3189,23 @@ function teacherSecurityView() {
     </form></section>`;
   teacherMfaEnroll(main.querySelector('#teacher-mfa-settings'));
   const change=main.querySelector('#teacher-password-change');
+  const captcha = mountAuthCaptcha(change, 'password_change');
   change.onsubmit=async event=>{
     event.preventDefault();
     const {current,password,confirmation}=Object.fromEntries(new FormData(change));
     const status=change.querySelector('[role="status"]');
     if(password!==confirmation||password===current){status.textContent='Enter a different new password and repeat it exactly.';return;}
+    if (!captcha.ready()) {status.textContent='Complete the CAPTCHA before changing your password.';return;}
     const button=change.querySelector('button');
     button.disabled=true;
     try{
-      const account=await supabase('/auth/v1/token?grant_type=password',{method:'POST',readBody:true,body:JSON.stringify({email:teacherEmail,password:current})},null);
+      const account=await supabase('/auth/v1/token?grant_type=password',{method:'POST',readBody:true,body:JSON.stringify({email:teacherEmail,password:current,...captcha.fields()})},null);
       if(!account?.access_token)throw Error('Could not verify your current password.');
       await supabase('/auth/v1/user',{method:'PUT',body:JSON.stringify({password})},authToken);
       change.reset();
       await signOut();
     }catch(error){status.textContent=error.message;}
-    finally{button.disabled=false;}
+    finally{captcha.reset();button.disabled=false;}
   };
   const rotate=main.querySelector('#teacher-admin-rotate');
   rotate.onsubmit=async event=>{
