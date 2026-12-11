@@ -4886,15 +4886,19 @@ function scheduledExamsView() {
     const cancel = action === 'cancel';
     const copy = action === 'duplicate';
     const title = cancel ? 'Cancel exam' : copy ? 'Schedule a copy' : 'Reschedule exam';
-    const toIstInput = value => new Date(Date.parse(value)+330*60000).toISOString().slice(0,16);
+    const toIstInput = value => new Date(new Date(value).getTime()+330*60000).toISOString().slice(0,16);
+    const maxDuration = 3*60*60000;
+    const copyOpens = Math.ceil((Date.now()+5*60000)/60000)*60000;
+    const originalDuration = Date.parse(exam.closes_at)-Date.parse(exam.opens_at);
+    const copyDuration = Math.max(60000,Math.min(maxDuration,Math.ceil(originalDuration/60000)*60000));
     management.innerHTML = `<form class="card"><h3>${title}</h3>
       ${cancel ? `<p>Cancel ${esc(exam.title)}? Students will no longer be able to start it.</p>` :
       `<label>Exam name <input name="title" maxlength="120" required value="${esc(exam.title)}"></label>
       <div class="profile-form-fields">
-        <label>Opens (IST) <input name="opens" type="datetime-local" required value="${copy?'':toIstInput(exam.opens_at)}"></label>
-        <label>Closes (IST) <input name="closes" type="datetime-local" required value="${copy?'':toIstInput(exam.closes_at)}"></label>
+        <label>Opens (IST) <input name="opens" type="datetime-local" required value="${toIstInput(copy?copyOpens:exam.opens_at)}"></label>
+        <label>Closes (IST) <input name="closes" type="datetime-local" required value="${toIstInput(copy?copyOpens+copyDuration:exam.closes_at)}"></label>
         <label>${copy?'Access code':'New access code (optional)'} <input name="code" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" autocomplete="off" ${copy?'required':''}></label>
-      </div>`}
+      </div><p class="muted">Choose a future opening time. Maximum exam duration is 3 hours.</p>`}
       <button class="primary" type="submit">${cancel?'Confirm cancellation':copy?'Schedule copy':'Save schedule'}</button>
       <button type="button" data-close-management>Back</button><p role="status"></p></form>`;
     const form=management.firstElementChild;
@@ -4907,11 +4911,19 @@ function scheduledExamsView() {
       try {
         const fields=new FormData(form);
         const data={schedule_id:exam.id};
-        if (!cancel) Object.assign(data,{
-          title:fields.get('title').trim(),code:fields.get('code'),
-          opens_at:new Date(fields.get('opens')+'+05:30').toISOString(),
-          closes_at:new Date(fields.get('closes')+'+05:30').toISOString(),
-        });
+        if (!cancel) {
+          const opens = new Date(fields.get('opens')+'+05:30');
+          const closes = new Date(fields.get('closes')+'+05:30');
+          if (opens <= new Date()) throw Error('The opening time must be in the future (IST).');
+          if (closes <= opens) throw Error('The closing time must be after the opening time.');
+          if (closes-opens > maxDuration) {
+            throw Error('The exam can last up to 3 hours. Set the closing time to '+date(new Date(+opens+maxDuration))+' IST or earlier.');
+          }
+          Object.assign(data,{
+            title:fields.get('title').trim(),code:fields.get('code'),
+            opens_at:opens.toISOString(),closes_at:closes.toISOString(),
+          });
+        }
         await scheduledExamAction(action,data);
         if(form.isConnected)management.textContent=cancel?'Exam cancelled.':copy?'Exam copy scheduled.':'Schedule updated.';
         await refresh();
