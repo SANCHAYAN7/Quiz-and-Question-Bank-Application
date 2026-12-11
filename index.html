@@ -736,28 +736,38 @@ function checkExamCamera() {
   }
   if (!teacher && session.attemptId) monitorExamPhone(examCamera, session, now);
   const face = faces[0];
-  let facingForward = false;
-  if (faces.length === 1 && face?.[454]) {
-    const left = face[234];
-    const right = face[454];
-    const nose = face[1];
-    const width = Math.abs(right.x - left.x);
-    const midpoint = (right.x + left.x) / 2;
-    const eyeY = (face[33].y + face[263].y) / 2;
-    const verticalRange = Math.max(face[152].y - eyeY, 0.001);
-    const pitch = (nose.y - eyeY) / verticalRange;
-    facingForward = width >= 0.1 && Math.abs(nose.x - midpoint) / width < 0.27 && pitch > 0.03 && pitch < 0.73;
-  }
-  const reason = faces.length > 1 ? 'More than one face was detected.' :
-    faces.length === 0 ? 'Your face was out of view.' : 'You appeared to look away from the screen.';
-  trackExamAttention(examCamera, facingForward, now, reason);
+  const attentionIssue = classifyExamAttention(faces);
+  trackExamAttention(examCamera, attentionIssue, now);
   if (!session?.paused) trackExamSpeech(examCamera, faces.length === 1 ? face : null, now);
 }
 
-function trackExamAttention(camera, facingForward, now, reason) {
-  if (facingForward) {
+function classifyExamAttention(faces) {
+  if (faces.length === 0) return 'Your face was out of view.';
+  if (faces.length > 1) return 'More than one face was detected.';
+  const [face] = faces;
+  const left = face?.[234]?.x;
+  const right = face?.[454]?.x;
+  const nose = face?.[1]?.x;
+  if (![left, right, nose].every(Number.isFinite)) return null;
+  const width = Math.abs(right - left);
+  const midpoint = (right + left) / 2;
+  // Nods, small turns, and distance from the camera are not attention violations.
+  return width > 0.001 && Math.abs(nose - midpoint) / width >= 0.35
+    ? 'You appeared to turn far to one side.'
+    : null;
+}
+
+function trackExamAttention(camera, reason, now) {
+  const previousSample = camera.lastAttentionSample;
+  camera.lastAttentionSample = now;
+  if (!reason) {
     camera.awaySince = null;
+    camera.attentionReason = null;
     return;
+  }
+  if (camera.attentionReason !== reason || now - previousSample > 2000) {
+    camera.attentionReason = reason;
+    camera.awaySince = null;
   }
   camera.awaySince ??= now;
   if (now-camera.awaySince < 10000) return;
