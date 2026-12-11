@@ -1167,7 +1167,51 @@ function teacherLiveExamView() {
   }
   camera.querySelector('[data-monitor-close]').onclick = closeCamera;
   closeTeacherExamVideo = closeCamera;
+  function showScheduleManagement(exam,action) {
+    const cancel = action === 'cancel';
+    const copy = action === 'duplicate';
+    const title = cancel ? 'Cancel exam' : copy ? 'Schedule a copy' : 'Reschedule exam';
+    const toIstInput = value => new Date(Date.parse(value)+330*60000).toISOString().slice(0,16);
+    management.innerHTML = `<form class="card"><h3>${title}</h3>
+      ${cancel ? `<p>Cancel ${esc(exam.title)}? Students will no longer be able to start it.</p>` :
+      `<label>Exam name <input name="title" maxlength="120" required value="${esc(exam.title)}"></label>
+      <div class="profile-form-fields">
+        <label>Opens (IST) <input name="opens" type="datetime-local" required value="${copy?'':toIstInput(exam.opens_at)}"></label>
+        <label>Closes (IST) <input name="closes" type="datetime-local" required value="${copy?'':toIstInput(exam.closes_at)}"></label>
+        <label>${copy?'Access code':'New access code (optional)'} <input name="code" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" autocomplete="off" ${copy?'required':''}></label>
+      </div>`}
+      <button class="primary" type="submit">${cancel?'Confirm cancellation':copy?'Schedule copy':'Save schedule'}</button>
+      <button type="button" data-close-management>Back</button><p role="status"></p></form>`;
+    const form=management.firstElementChild;
+    form.querySelector('[data-close-management]').onclick=()=>management.replaceChildren();
+    form.onsubmit=async event=>{
+      event.preventDefault();
+      const button=form.querySelector('[type=submit]');
+      const status=form.querySelector('[role=status]');
+      button.disabled=true;
+      try {
+        const fields=new FormData(form);
+        const data={schedule_id:exam.id};
+        if (!cancel) Object.assign(data,{
+          title:fields.get('title').trim(),code:fields.get('code'),
+          opens_at:new Date(fields.get('opens')+'+05:30').toISOString(),
+          closes_at:new Date(fields.get('closes')+'+05:30').toISOString(),
+        });
+        await scheduledExamAction(action,data);
+        if(form.isConnected)management.textContent=cancel?'Exam cancelled.':copy?'Exam copy scheduled.':'Schedule updated.';
+        await refresh();
+      } catch(error) {status.textContent=error.message;button.disabled=false;}
+    };
+    form.scrollIntoView({block:'nearest'});
+    form.querySelector('input,button').focus({preventScroll:true});
+  }
   list.onclick = async event => {
+    const control = event.target.closest('[data-manage]');
+    if (teacher && control) {
+      const exam = exams.find(exam => exam.id === control.dataset.exam);
+      if (exam) showScheduleManagement(exam,control.dataset.manage);
+      return;
+    }
     const button = event.target.closest('[data-monitor-open]');
     if (!button) return;
     const student = students.find(row=>row.attempt_id===button.dataset.monitorOpen);
@@ -4743,7 +4787,7 @@ function scheduledExamsView() {
       <span data-student-popup-status role="status"></span>
     </div>`}
     <div class="row spread actions"><h2>Exam schedule</h2><button type="button" data-refresh-schedule>Refresh</button></div>
-    <div data-scheduled-list aria-live="polite"></div><section data-scheduled-results class="actions"></section>
+    <section data-scheduled-management class="actions"></section><div data-scheduled-list aria-live="polite"></div><section data-scheduled-results class="actions"></section>
   </section>`;
   const panel = main.firstElementChild;
   const instructionsButton = panel.querySelector('[data-open-student-instructions]');
@@ -4757,6 +4801,7 @@ function scheduledExamsView() {
   }
   const list = panel.querySelector('[data-scheduled-list]');
   const resultsPanel = panel.querySelector('[data-scheduled-results]');
+  const management = panel.querySelector('[data-scheduled-management]');
   const refreshButton = panel.querySelector('[data-refresh-schedule]');
   let exams = [];
   let resultsRequest = 0;
@@ -4773,11 +4818,14 @@ function scheduledExamsView() {
       if (signature === lastList) return;
       lastList = signature;
       list.innerHTML = exams.map(exam => {
-        const state = exam.submitted_at ? 'Submitted' : exam.state === 'open' ? 'Open now' : exam.state === 'upcoming' ? 'Upcoming' : 'Closed';
+        const state = exam.submitted_at ? 'Submitted' : exam.state === 'open' ? 'Open now' : exam.state === 'upcoming' ? 'Upcoming' : exam.state === 'cancelled' ? 'Cancelled' : 'Closed';
         return `<article class="card actions">
           <div class="row spread"><h3>${esc(exam.title)}</h3><span class="tag">${state}</span></div>
           <p>${esc(date(exam.opens_at))} – ${esc(date(exam.closes_at))} IST · ${exam.set_count ? exam.set_count+' question set'+(exam.set_count===1?'':'s') : exam.total+' questions'}</p>
-          ${teacher ? `<button type="button" data-results="${esc(exam.id)}">View results</button>` :
+          ${teacher ? `<button type="button" data-results="${esc(exam.id)}">View results</button>
+            <button type="button" data-manage="duplicate" data-exam="${esc(exam.id)}">Schedule a copy</button>
+            ${exam.manageable ? `<button type="button" data-manage="reschedule" data-exam="${esc(exam.id)}">Reschedule / edit</button>
+              <button type="button" data-manage="cancel" data-exam="${esc(exam.id)}">Cancel exam</button>` : ''}` :
             exam.state === 'open' && !exam.started ? `<button type="button" class="primary" data-join="${esc(exam.id)}">Enter exam code</button>` :
             exam.started && !exam.submitted_at && exam.state === 'open' ? '<p>Exam started. Continue in the original tab.</p>' : ''}
         </article>`;
