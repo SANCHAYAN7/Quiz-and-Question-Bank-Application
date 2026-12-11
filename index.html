@@ -1167,51 +1167,7 @@ function teacherLiveExamView() {
   }
   camera.querySelector('[data-monitor-close]').onclick = closeCamera;
   closeTeacherExamVideo = closeCamera;
-  function showScheduleManagement(exam,action) {
-    const cancel = action === 'cancel';
-    const copy = action === 'duplicate';
-    const title = cancel ? 'Cancel exam' : copy ? 'Schedule a copy' : 'Reschedule exam';
-    const toIstInput = value => new Date(Date.parse(value)+330*60000).toISOString().slice(0,16);
-    management.innerHTML = `<form class="card"><h3>${title}</h3>
-      ${cancel ? `<p>Cancel ${esc(exam.title)}? Students will no longer be able to start it.</p>` :
-      `<label>Exam name <input name="title" maxlength="120" required value="${esc(exam.title)}"></label>
-      <div class="profile-form-fields">
-        <label>Opens (IST) <input name="opens" type="datetime-local" required value="${copy?'':toIstInput(exam.opens_at)}"></label>
-        <label>Closes (IST) <input name="closes" type="datetime-local" required value="${copy?'':toIstInput(exam.closes_at)}"></label>
-        <label>${copy?'Access code':'New access code (optional)'} <input name="code" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" autocomplete="off" ${copy?'required':''}></label>
-      </div>`}
-      <button class="primary" type="submit">${cancel?'Confirm cancellation':copy?'Schedule copy':'Save schedule'}</button>
-      <button type="button" data-close-management>Back</button><p role="status"></p></form>`;
-    const form=management.firstElementChild;
-    form.querySelector('[data-close-management]').onclick=()=>management.replaceChildren();
-    form.onsubmit=async event=>{
-      event.preventDefault();
-      const button=form.querySelector('[type=submit]');
-      const status=form.querySelector('[role=status]');
-      button.disabled=true;
-      try {
-        const fields=new FormData(form);
-        const data={schedule_id:exam.id};
-        if (!cancel) Object.assign(data,{
-          title:fields.get('title').trim(),code:fields.get('code'),
-          opens_at:new Date(fields.get('opens')+'+05:30').toISOString(),
-          closes_at:new Date(fields.get('closes')+'+05:30').toISOString(),
-        });
-        await scheduledExamAction(action,data);
-        if(form.isConnected)management.textContent=cancel?'Exam cancelled.':copy?'Exam copy scheduled.':'Schedule updated.';
-        await refresh();
-      } catch(error) {status.textContent=error.message;button.disabled=false;}
-    };
-    form.scrollIntoView({block:'nearest'});
-    form.querySelector('input,button').focus({preventScroll:true});
-  }
   list.onclick = async event => {
-    const control = event.target.closest('[data-manage]');
-    if (teacher && control) {
-      const exam = exams.find(exam => exam.id === control.dataset.exam);
-      if (exam) showScheduleManagement(exam,control.dataset.manage);
-      return;
-    }
     const button = event.target.closest('[data-monitor-open]');
     if (!button) return;
     const student = students.find(row=>row.attempt_id===button.dataset.monitorOpen);
@@ -4926,7 +4882,51 @@ function scheduledExamsView() {
       button.disabled = false;
     }
   };
+  function showScheduleManagement(exam,action) {
+    const cancel = action === 'cancel';
+    const copy = action === 'duplicate';
+    const title = cancel ? 'Cancel exam' : copy ? 'Schedule a copy' : 'Reschedule exam';
+    const toIstInput = value => new Date(Date.parse(value)+330*60000).toISOString().slice(0,16);
+    management.innerHTML = `<form class="card"><h3>${title}</h3>
+      ${cancel ? `<p>Cancel ${esc(exam.title)}? Students will no longer be able to start it.</p>` :
+      `<label>Exam name <input name="title" maxlength="120" required value="${esc(exam.title)}"></label>
+      <div class="profile-form-fields">
+        <label>Opens (IST) <input name="opens" type="datetime-local" required value="${copy?'':toIstInput(exam.opens_at)}"></label>
+        <label>Closes (IST) <input name="closes" type="datetime-local" required value="${copy?'':toIstInput(exam.closes_at)}"></label>
+        <label>${copy?'Access code':'New access code (optional)'} <input name="code" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" autocomplete="off" ${copy?'required':''}></label>
+      </div>`}
+      <button class="primary" type="submit">${cancel?'Confirm cancellation':copy?'Schedule copy':'Save schedule'}</button>
+      <button type="button" data-close-management>Back</button><p role="status"></p></form>`;
+    const form=management.firstElementChild;
+    form.querySelector('[data-close-management]').onclick=()=>management.replaceChildren();
+    form.onsubmit=async event=>{
+      event.preventDefault();
+      const button=form.querySelector('[type=submit]');
+      const status=form.querySelector('[role=status]');
+      button.disabled=true;
+      try {
+        const fields=new FormData(form);
+        const data={schedule_id:exam.id};
+        if (!cancel) Object.assign(data,{
+          title:fields.get('title').trim(),code:fields.get('code'),
+          opens_at:new Date(fields.get('opens')+'+05:30').toISOString(),
+          closes_at:new Date(fields.get('closes')+'+05:30').toISOString(),
+        });
+        await scheduledExamAction(action,data);
+        if(form.isConnected)management.textContent=cancel?'Exam cancelled.':copy?'Exam copy scheduled.':'Schedule updated.';
+        await refresh();
+      } catch(error) {status.textContent=error.message;button.disabled=false;}
+    };
+    form.scrollIntoView({block:'nearest'});
+    form.querySelector('input,button').focus({preventScroll:true});
+  }
   list.onclick = async event => {
+    const control = event.target.closest('[data-manage]');
+    if (teacher && control) {
+      const exam = exams.find(exam => exam.id === control.dataset.exam);
+      if (exam) showScheduleManagement(exam,control.dataset.manage);
+      return;
+    }
     const join = event.target.closest('[data-join]');
     const target = event.target.closest('[data-results]');
     if (join) {
