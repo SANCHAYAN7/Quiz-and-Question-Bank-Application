@@ -262,17 +262,23 @@ function setStudentWatermark(email = '') {
 let teacherFactor = null;
 function tokenAal(token){try{return JSON.parse(atob(token.split('.')[1].replace(/-/g,'+').replace(/_/g,'/'))).aal;}catch{return '';}}
 
+const studentPopupKey = 'quiznexa-student-popup-used';
+
 function clearQuizSession() {
   authGeneration++;
   authToken=null;
   refreshToken=null;
   sessionStorage.removeItem('quiznexa-session');
   sessionStorage.removeItem('quiznexa-refresh');
+  sessionStorage.removeItem(studentPopupKey);
 }
 
 function saveQuizSession(value, rotation = false) {
   const previous=authToken;
-  if (!rotation) authGeneration++;
+  if (!rotation) {
+    authGeneration++;
+    sessionStorage.removeItem(studentPopupKey);
+  }
   authToken=value.access_token;
   refreshToken=value.refresh_token || (rotation ? refreshToken : null);
   sessionStorage.setItem('quiznexa-session',authToken);
@@ -4667,6 +4673,40 @@ async function showScheduledSubmission(panel,row,onSaved) {
   }catch(error){if(panel.isConnected)panel.textContent=error.message;}
 }
 
+function openStudentExamInstructions(button, status) {
+  if (!hosted || !authToken || teacher || session || pendingExamSubmission) return;
+  if (sessionStorage.getItem(studentPopupKey)) {
+    button.disabled = true;
+    status.textContent = 'You have already used your one popup for this sign-in.';
+    return;
+  }
+  const instructions = window.open('', '_blank', 'popup,width=560,height=480');
+  if (!instructions || instructions.closed) {
+    status.textContent = 'Your browser blocked the popup. Allow popups for Quiznexa, then try again.';
+    return;
+  }
+  instructions.opener = null;
+  instructions.document.title = 'Quiznexa exam instructions';
+  instructions.document.documentElement.lang = 'en';
+  const heading = instructions.document.createElement('h1');
+  heading.textContent = 'Exam instructions';
+  const list = instructions.document.createElement('ol');
+  for (const step of [
+    'Check the exam opening and closing times.',
+    'Complete the required system checks.',
+    'Enter the four-digit access code provided by your teacher.',
+    'Close this window before starting. Keep your exam in its original tab.',
+  ]) {
+    const item = instructions.document.createElement('li');
+    item.textContent = step;
+    list.append(item);
+  }
+  instructions.document.body.append(heading, list);
+  sessionStorage.setItem(studentPopupKey, '1');
+  button.disabled = true;
+  status.textContent = 'Instructions opened. You have used your one popup for this sign-in.';
+}
+
 function scheduledExamsView() {
   if (!authToken) return route('Sign in');
   main.innerHTML = `<section class="card"><h1>Scheduled exams</h1>
@@ -4688,11 +4728,23 @@ function scheduledExamsView() {
         <div data-builder-sets></div><button type="button" class="actions" data-add-set>Add question set</button>
       </div>
       <button class="primary actions" type="submit">Schedule exam</button> <p role="status"></p>
-    </form>` : ''}
+    </form>` : `<div class="row actions">
+      <button type="button" data-open-student-instructions>Open exam instructions</button>
+      <span data-student-popup-status role="status"></span>
+    </div>`}
     <div class="row spread actions"><h2>Exam schedule</h2><button type="button" data-refresh-schedule>Refresh</button></div>
     <div data-scheduled-list aria-live="polite"></div><section data-scheduled-results class="actions"></section>
   </section>`;
   const panel = main.firstElementChild;
+  const instructionsButton = panel.querySelector('[data-open-student-instructions]');
+  if (instructionsButton) {
+    const popupStatus = panel.querySelector('[data-student-popup-status]');
+    if (sessionStorage.getItem(studentPopupKey)) {
+      instructionsButton.disabled = true;
+      popupStatus.textContent = 'You have already used your one popup for this sign-in.';
+    }
+    instructionsButton.onclick = () => openStudentExamInstructions(instructionsButton, popupStatus);
+  }
   const list = panel.querySelector('[data-scheduled-list]');
   const resultsPanel = panel.querySelector('[data-scheduled-results]');
   const refreshButton = panel.querySelector('[data-refresh-schedule]');
