@@ -31,6 +31,9 @@ returns jsonb
 language sql stable security definer set search_path to ''
 as $function$
   select jsonb_build_object(
+    'platform_admin_enrolled', exists (
+      select from public.quiz_platform_admins a where a.user_id = u.id
+    ),
     'platform_admin', coalesce(auth.jwt()->>'aal' = 'aal2', false) and exists (
       select from public.quiz_platform_admins a where a.user_id = u.id
     ),
