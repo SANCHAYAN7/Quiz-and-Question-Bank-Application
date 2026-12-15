@@ -2912,6 +2912,7 @@ function studentManagementView() {
   if (!teacher) return route('Overview');
   main.innerHTML = `<section class="card"><h1>Student Management</h1>
     ${studentManagementBlocks('profiles')}
+    ${teacherExamGuide}
     <section id="student-directory" class="student-management-section actions" tabindex="-1" aria-labelledby="student-directory-title">
     <h2 id="student-directory-title">Student directory</h2>
     <p>Online indicates a student was active in Quiznexa within the last 2 minutes.</p>
@@ -4855,6 +4856,37 @@ async function showScheduledSubmission(panel,row,onSaved) {
   }catch(error){if(panel.isConnected)panel.textContent=error.message;}
 }
 
+const studentExamRules = `
+  <h3>Before you start</h3>
+  <ol>
+    <li>Check the opening and closing times in IST. Sign in with your own account and keep your college ID ready for verification.</li>
+    <li>Complete the system check. Use a supported computer or tablet, a stable internet connection, and a quiet, well-lit room. Allow camera and microphone access.</li>
+    <li>Close this instructions window and any unrelated tabs or apps. At the scheduled time, enter the four-digit code given by your teacher. Keep the code private.</li>
+  </ol>
+  <h3>During the exam</h3>
+  <ul>
+    <li>Work alone and stay in the original exam tab. Keep your face visible and your camera and microphone available while the exam is in progress.</li>
+    <li>Use only resources your teacher has expressly allowed. Phones, messaging, other tabs, AI tools, and help from another person are prohibited unless your teacher has explicitly permitted the relevant resource.</li>
+    <li>Do not share, copy, photograph, or record exam questions or answers. Do not use someone else's account or let someone take the exam for you.</li>
+    <li>If the exam pauses or you have a technical problem, contact your teacher promptly. Follow their instructions before trying to resume.</li>
+  </ul>
+  <h3>Submitting and academic integrity</h3>
+  <ul>
+    <li>Review your answers and select <strong>Submit</strong> before the closing time. Leaving or running out of time does not submit your attempt. Your teacher can review drafts that reached the server.</li>
+    <li><strong>Confirmed cheating results in cancellation of your attempt.</strong> The teacher reviews the incident before making that decision.</li>
+  </ul>`;
+
+const teacherExamGuide = `<details class="student-management-section actions">
+  <summary><strong>Teacher exam instructions</strong></summary>
+  <ol>
+    <li><strong>Set up the exam.</strong> Check the opening and closing times in IST, question sets, marks, and permitted materials. Give the four-digit code only to the intended students.</li>
+    <li><strong>Brief students before the exam.</strong> Explain the system check, identity verification, camera and microphone requirements, fair-exam rules, and submission deadline. Confirm how students should report technical problems.</li>
+    <li><strong>Monitor and review.</strong> Use Live exam monitoring and Student requests to investigate alerts and paused attempts. Check the evidence and the student's explanation before deciding whether an incident was misconduct or a technical issue.</li>
+    <li><strong>Act on confirmed cheating.</strong> Record the reason and evidence, notify the student, and follow the institution's process to cancel that student's attempt. Keep evidence private. Use the schedule's Cancel exam action only when cancelling the whole exam.</li>
+    <li><strong>Review submissions.</strong> After closing, use View results to review submitted attempts and any saved drafts. Accept a draft only after review and in line with your exam policy, then grade the written and coding answers as needed.</li>
+  </ol>
+</details>`;
+
 function openStudentExamInstructions(button, status) {
   if (!hosted || !authToken || teacher || session || pendingExamSubmission) return;
   if (sessionStorage.getItem(studentPopupKey)) {
@@ -4870,20 +4902,11 @@ function openStudentExamInstructions(button, status) {
   instructions.opener = null;
   instructions.document.title = 'Quiznexa exam instructions';
   instructions.document.documentElement.lang = 'en';
-  const heading = instructions.document.createElement('h1');
-  heading.textContent = 'Exam instructions';
-  const list = instructions.document.createElement('ol');
-  for (const step of [
-    'Check the exam opening and closing times.',
-    'Complete the required system checks.',
-    'Enter the four-digit access code provided by your teacher.',
-    'Close this window before starting. Keep your exam in its original tab.',
-  ]) {
-    const item = instructions.document.createElement('li');
-    item.textContent = step;
-    list.append(item);
-  }
-  instructions.document.body.append(heading, list);
+  const page = instructions.document;
+  const style = page.createElement('style');
+  style.textContent = 'html{color-scheme:light dark}body{font:16px/1.55 system-ui,sans-serif;margin:24px;max-width:68ch}li{margin-block:.5em}';
+  page.head.append(style);
+  page.body.innerHTML = '<h1>Exam instructions</h1>' + studentExamRules;
   sessionStorage.setItem(studentPopupKey, '1');
   button.disabled = true;
   status.textContent = 'Instructions opened. You have used your one popup for this sign-in.';
@@ -4892,7 +4915,7 @@ function openStudentExamInstructions(button, status) {
 function scheduledExamsView() {
   if (!authToken) return route('Sign in');
   main.innerHTML = `<section class="card"><h1>Scheduled exams</h1>
-    ${teacher ? `<form id="schedule-create" class="student-management-section actions">
+    ${teacher ? `${teacherExamGuide}<form id="schedule-create" class="student-management-section actions">
       <h2>Schedule an exam</h2>
       <label>Exam name <input name="title" maxlength="120" required></label>
       <div class="profile-form-fields">
@@ -4910,8 +4933,8 @@ function scheduledExamsView() {
         <div data-builder-sets></div><button type="button" class="actions" data-add-set>Add question set</button>
       </div>
       <button class="primary actions" type="submit">Schedule exam</button> <p role="status"></p>
-    </form>` : `<div class="row actions">
-      <button type="button" data-open-student-instructions>Open exam instructions</button>
+    </form>` : `<details class="student-management-section actions"><summary><strong>Exam instructions and fair-exam rules</strong></summary>${studentExamRules}</details><div class="row actions">
+      <button type="button" data-open-student-instructions>Open instructions in a separate window</button>
       <span data-student-popup-status role="status"></span>
     </div>`}
     <div class="row spread actions"><h2>Exam schedule</h2><button type="button" data-refresh-schedule>Refresh</button></div>
