@@ -314,6 +314,10 @@ let refreshToken = hosted ? sessionStorage.getItem('quiznexa-refresh') : null;
 let authGeneration = 0;
 let refreshInFlight;
 let teacher = false;
+let platformAdmin = false;
+let teacherColleges = [];
+let collegeTeacher = false;
+const platformAdminEmail = 'sanchayanbera@outlook.in';
 
 function setStudentWatermark(email = '') {
   const watermark = document.getElementById('student-watermark');
@@ -329,6 +333,9 @@ function tokenAal(token){try{return JSON.parse(atob(token.split('.')[1].replace(
 const studentPopupKey = 'quiznexa-student-popup-used';
 
 function clearQuizSession() {
+  platformAdmin = false;
+  collegeTeacher = false;
+  teacherColleges = [];
   authGeneration++;
   authToken=null;
   refreshToken=null;
@@ -478,6 +485,9 @@ async function load() {
   }
 
   teacher = false;
+  collegeTeacher = false;
+  teacherColleges = [];
+  platformAdmin = false;
   setStudentWatermark();
   teacherFactor = null;
   questions = [];
@@ -486,7 +496,20 @@ async function load() {
   try {
     const account = await supabase('/auth/v1/user');
     const email = account.email?.toLowerCase() || '';
+    if (email === platformAdminEmail) {
+      const access = await supabase('/rest/v1/rpc/quiz_college_access',{method:'POST',body:'{}'});
+      platformAdmin = access?.platform_admin_enrolled === true;
+      if (!platformAdmin) {clearQuizSession(); return;}
+      teacherFactor = (account.factors||[]).find(factor=>factor.status==='verified'&&factor.factor_type==='totp')||null;
+      return;
+    }
     teacher = email === teacherEmail && Boolean(account.email_confirmed_at);
+    if (teacher || account.app_metadata?.role !== 'student') {
+      const access = await supabase('/rest/v1/rpc/quiz_college_access',{method:'POST',body:'{}'});
+      teacherColleges = (access?.memberships||[]).filter(m=>m.role==='teacher');
+      collegeTeacher = !teacher && teacherColleges.length>0;
+      teacher ||= collegeTeacher;
+    }
     if (!teacher && (!studentLogin.test(email) || account.app_metadata?.role !== 'student')) {
       clearQuizSession();
       return;
@@ -496,7 +519,7 @@ async function load() {
       teacherFactor=(account.factors||[]).find(factor=>factor.status==='verified'&&factor.factor_type==='totp')||null;
       if(!teacherFactor||tokenAal(authToken)!=='aal2')return;
     }
-    if (!teacher) return;
+    if (!teacher || collegeTeacher) return;
     questions = await supabase(examQuestionPath);
 
   } catch (error) {
@@ -572,6 +595,33 @@ function mountAuthCaptcha(form, action) {
   };
 }
 
+async function invitedPasswordView(token) {
+  main.innerHTML='<section class="card narrow"><h1>Set up your Quiznexa account</h1><p role="status">Verifying your invitation…</p></section>';
+  const panel=main.firstElementChild;
+  try {
+    const account=await supabase('/auth/v1/user',{},token);
+    if(!panel.isConnected)return;
+    if(!account?.email_confirmed_at||!account.email)throw Error('This invitation is invalid or expired.');
+    panel.innerHTML=`<h1>Set up your Quiznexa account</h1><p>${esc(account.email)}</p>
+      <form class="actions"><label>New password <input name="password" type="password" autocomplete="new-password" minlength="12" maxlength="72" required></label>
+      <label>Confirm password <input name="confirmation" type="password" autocomplete="new-password" minlength="12" maxlength="72" required></label>
+      <button class="primary actions">Set password</button><p role="status"></p></form>`;
+    const form=panel.querySelector('form');
+    form.onsubmit=async event=>{
+      event.preventDefault();
+      const fields=new FormData(form),status=form.querySelector('[role="status"]'),button=form.querySelector('button');
+      if(fields.get('password')!==fields.get('confirmation')){status.textContent='Passwords must match.';return;}
+      button.disabled=true;
+      try {
+        await supabase('/auth/v1/user',{method:'PUT',body:JSON.stringify({password:fields.get('password')})},token);
+        panel.innerHTML='<h1>Password set</h1><p>Contact your platform admin if your college access is still pending.</p><button type="button">Back to sign in</button>';
+        panel.querySelector('button').onclick=()=>route('Sign in',true);
+      } catch(error){status.textContent=error.message;}
+      finally {button.disabled=false;}
+    };
+  } catch(error){if(panel.isConnected)panel.querySelector('[role="status"]').textContent=error.message;}
+}
+
 function signInView() {
   main.innerHTML = '<section class="card"><h1>Sign in to Quiznexa</h1><p>Students use their name-and-roll ID and assigned password. Teachers use their verified account.</p><form class="actions" id="sign-in"><label>Email <input name="email" type="email" autocomplete="email" required></label><label for="sign-in-password">Password</label><div class="login-password-field"><input id="sign-in-password" name="password" type="password" autocomplete="current-password" minlength="6" required><button class="login-password-toggle" type="button" aria-label="Show password" title="Show password" aria-controls="sign-in-password"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.6-6 10-6 10 6 10 6-3.6 6-10 6-10-6-10-6Z"/><circle cx="12" cy="12" r="2.6"/><path class="password-eye-slash" d="m3 3 18 18"/></svg></button></div><div class="actions" data-auth-captcha hidden></div><div class="row actions"><button class="primary">Sign in</button><button type="button" id="forgot-password">Request password reset</button></div><p class="actions" id="auth-status" role="status"></p></form></section>';
   document.querySelector('#forgot-password').onclick = () => route('Password reset');
@@ -599,7 +649,6 @@ function signInView() {
     buttons.forEach(button => button.disabled = true);
     try {
       const email = String(fields.get('email')).trim().toLowerCase();
-      if (email !== teacherEmail && !studentLogin.test(email)) throw Error('Use your name-and-roll ID, ending in @quiznexa.ai.');
       const path = '/auth/v1/token?grant_type=password';
       const account = await supabase(path, {
         method: 'POST', readBody: true,
@@ -614,6 +663,7 @@ function signInView() {
       saveQuizSession(account);
       await load();
       if (!authToken) throw Error('This account is not registered for Quiznexa exams.');
+      if (platformAdmin) {route('Platform Admin',true); return;}
       if (!teacher) void examAction('profile-login',{}).catch(()=>{});
       const requested = requestedAfterSignIn;
       requestedAfterSignIn = null;
@@ -681,7 +731,7 @@ async function signOut() {
     endHostedExam(() => signOut());
     return;
   }
-  if (authToken && !teacher) await examAction('profile-offline', {}).catch(() => {});
+  if (authToken && !teacher && !platformAdmin) await examAction('profile-offline', {}).catch(() => {});
   try {
     await supabase('/auth/v1/logout', {method: 'POST'});
   } finally {
@@ -2908,6 +2958,184 @@ async function collegeSetupView() {
   try {await refresh();} catch(error) {list.textContent=error.message;}
 }
 
+function collegeStudentProvisioningView() {
+  main.innerHTML=`<section class="card"><h1>College Students</h1>
+    <form class="student-management-section actions"><h2>Create student account</h2>
+      <label>College <select name="college_id" required>${teacherColleges.map(c=>`<option value="${esc(c.college_id)}">${esc(c.college_name)}</option>`).join('')}</select></label>
+      <label>Quiznexa login ID <input type="email" name="email" maxlength="120" placeholder="student123@quiznexa.ai" required></label>
+      <label>Full name <input name="name" maxlength="120" required></label>
+      <label>Class roll <input name="roll" maxlength="40" required></label>
+      <label>University roll <input name="university_roll" maxlength="50"></label>
+      <button class="primary actions">Create student</button><p role="status"></p>
+      <p data-credentials hidden></p>
+    </form><section class="actions"><h2>College roster</h2><div data-teacher-roster aria-live="polite"></div></section></section>`;
+  const section=main.firstElementChild,form=section.querySelector('form');
+  const status=form.querySelector('[role="status"]'),credentials=form.querySelector('[data-credentials]');
+  const roster=section.querySelector('[data-teacher-roster]');
+  const college=form.elements.college_id;
+  let rosterRequest=0;
+  async function refreshRoster() {
+    const request=++rosterRequest;
+    try {
+      const data=await supabase('/rest/v1/rpc/quiz_college_roster',{
+        method:'POST',body:JSON.stringify({p_action:'list',p_college_id:college.value}),
+      });
+      if (!section.isConnected || request!==rosterRequest)return;
+      roster.innerHTML=data.length?data.map(student=>`<p class="item">${esc(student.name||student.email)} · ${esc(student.email)} · ${student.active?'Active':'Suspended'}</p>`).join(''):'<p>No students assigned.</p>';
+    } catch(error) {if(section.isConnected&&request===rosterRequest)roster.textContent=error.message;}
+  }
+  college.onchange=()=>{credentials.hidden=true;credentials.textContent='';void refreshRoster();};
+  form.onsubmit=async event=>{
+    event.preventDefault();
+    const button=form.querySelector('button');
+    button.disabled=true;
+    credentials.hidden=true;
+    credentials.textContent='';
+    status.textContent='';
+    try {
+      const fields=Object.fromEntries(new FormData(form));
+      const data=await supabase('/functions/v1/quiz-create-college-student',{
+        method:'POST',body:JSON.stringify(fields),
+      });
+      if (!form.isConnected)return;
+      status.textContent='Student account created.';
+      credentials.textContent='Login: '+data.email+' · Initial password: '+data.temporary_password+' · Share these privately with the student.';
+      credentials.hidden=false;
+      form.reset();
+      college.value=fields.college_id;
+      void refreshRoster();
+    } catch(error){status.textContent=error.message;}
+    finally {button.disabled=false;}
+  };
+  void refreshRoster();
+}
+
+async function platformAdminView() {
+  main.innerHTML = `<section class="card"><h1>Platform Admin</h1>
+    <form data-create-college class="student-management-section actions"><h2>Add college</h2>
+      <label>College name <input name="name" maxlength="160" required></label>
+      <label>College identifier <input name="slug" pattern="[a-z0-9]+(-[a-z0-9]+)*" maxlength="80" placeholder="college-name" required></label>
+      <button class="primary actions">Add college</button><p role="status"></p></form>
+    <form data-invite-teacher class="student-management-section actions"><h2>Invite a teacher</h2>
+      <label>Teacher email <input name="email" type="email" maxlength="254" required></label>
+      <button class="primary actions">Send invitation</button><p role="status"></p></form>
+    <form data-assign-teacher class="student-management-section actions" hidden><h2>Assign verified teacher</h2>
+      <label>College <select name="college_id" required></select></label>
+      <label>Teacher email <input name="email" type="email" required></label>
+      <button class="primary actions">Assign teacher</button><p role="status"></p></form>
+    <div class="actions" data-platform-list aria-live="polite"></div><section data-platform-roster class="actions"></section></section>`;
+  const panel=main.firstElementChild;
+  const list=panel.querySelector('[data-platform-list]');
+  const assign=panel.querySelector('[data-assign-teacher]');
+  const rosterPanel=panel.querySelector('[data-platform-roster]');
+  const select=assign.elements.college_id;
+  const run=(p_action,p_data={})=>supabase('/rest/v1/rpc/quiz_platform_manage',{
+    method:'POST',body:JSON.stringify({p_action,p_data}),
+  });
+  async function refresh() {
+    const {colleges,teachers}=await run('list');
+    if(!panel.isConnected)return;
+    const selected=select.value;
+    select.replaceChildren(...colleges.map(c=>new Option(c.name,c.id)));
+    if(colleges.some(c=>c.id===selected))select.value=selected;
+    assign.hidden=!colleges.length;
+    list.innerHTML=colleges.length?colleges.map(c=>`<article class="student-management-section actions">
+      <div class="row spread"><h2>${esc(c.name)}</h2><button type="button" data-roster="${esc(c.id)}" data-college-name="${esc(c.name)}">Student roster</button></div>${teachers.filter(t=>t.college_id===c.id).map(t=>`<div class="item row spread">
+        <span>${esc(t.email)} · ${t.active?'Active':'Suspended'}</span>
+        <button type="button" data-state="${t.active?'suspend-teacher':'reactivate-teacher'}" data-college="${esc(c.id)}" data-user="${esc(t.user_id)}">${t.active?'Suspend':'Reactivate'}</button>
+      </div>`).join('')||'<p>No teachers assigned.</p>'}</article>`).join(''):'<p>No colleges added yet.</p>';
+  }
+  function wire(form,action,message) {
+    form.onsubmit=async event=>{
+      event.preventDefault();
+      const button=form.querySelector('button'),status=form.querySelector('[role="status"]');
+      button.disabled=true;
+      try {
+        await run(action,Object.fromEntries(new FormData(form)));
+        status.textContent=message;
+        await refresh();
+      } catch(error){status.textContent=error.message;}
+      finally {button.disabled=false;}
+    };
+  }
+  wire(panel.querySelector('[data-create-college]'),'create-college','College added.');
+  wire(assign,'assign-teacher','Teacher assigned.');
+  const inviteForm=panel.querySelector('[data-invite-teacher]');
+  inviteForm.onsubmit=async event=>{
+    event.preventDefault();
+    const button=inviteForm.querySelector('button'),status=inviteForm.querySelector('[role="status"]');
+    button.disabled=true;
+    try {
+      const email=new FormData(inviteForm).get('email');
+      const outcome=await supabase('/functions/v1/quiz-invite-teacher',{
+        method:'POST',body:JSON.stringify({email}),
+      });
+      status.textContent=outcome.message;
+      inviteForm.reset();
+    } catch(error){status.textContent=error.message;}
+    finally {button.disabled=false;}
+  };
+  async function showCollegeRoster(college, name) {
+    const runRoster=(p_action,p_data={})=>supabase('/rest/v1/rpc/quiz_college_roster',{
+      method:'POST',body:JSON.stringify({p_action,p_college_id:college,p_data}),
+    });
+    rosterPanel.innerHTML=`<article class="student-management-section">
+      <h2>${esc(name)} student roster</h2>
+      <form><label>Existing student email <input type="email" name="email" required></label>
+      <button class="primary actions">Assign student</button></form>
+      <p role="status"></p><div data-roster-students class="actions"></div></article>`;
+    const section=rosterPanel.firstElementChild;
+    const status=section.querySelector('[role="status"]');
+    const rows=section.querySelector('[data-roster-students]');
+    const form=section.querySelector('form');
+    async function refreshRoster() {
+      const students=await runRoster('list');
+      if(!section.isConnected)return;
+      rows.innerHTML=students.length?students.map(student=>`<div class="item row spread">
+        <span>${esc(student.name||student.email)} · ${esc(student.email)}${student.university_roll?' · '+esc(student.university_roll):''} · ${student.active?'Active':'Suspended'}</span>
+        <button type="button" data-student="${esc(student.user_id)}" data-change="${student.active?'suspend-student':'reactivate-student'}">${student.active?'Suspend membership':'Reactivate membership'}</button></div>`).join(''):'<p>No students assigned.</p>';
+    }
+    form.onsubmit=async event=>{
+      event.preventDefault();
+      const button=form.querySelector('button');
+      button.disabled=true;
+      try {
+        await runRoster('assign-student',{email:new FormData(form).get('email')});
+        form.reset();
+        status.textContent='Student assigned.';
+        await refreshRoster();
+      } catch(error) {status.textContent=error.message;}
+      finally {button.disabled=false;}
+    };
+    rows.onclick=async event=>{
+      const button=event.target.closest('[data-student]');
+      if(!button)return;
+      button.disabled=true;
+      try {
+        await runRoster(button.dataset.change,{user_id:button.dataset.student});
+        status.textContent='Student membership updated.';
+        await refreshRoster();
+      } catch(error){status.textContent=error.message;}
+      finally {button.disabled=false;}
+    };
+    section.scrollIntoView({block:'nearest'});
+    try {await refreshRoster();} catch(error){status.textContent=error.message;}
+  }
+  list.onclick=async event=>{
+    const roster=event.target.closest('[data-roster]');
+    if(roster){await showCollegeRoster(roster.dataset.roster,roster.dataset.collegeName);return;}
+    const button=event.target.closest('[data-state]');
+    if(!button)return;
+    button.disabled=true;
+    try {
+      await run(button.dataset.state,{college_id:button.dataset.college,user_id:button.dataset.user});
+      await refresh();
+    } catch(error){window.alert(error.message);}
+    finally {button.disabled=false;}
+  };
+  try {await refresh();} catch(error){list.textContent=error.message;}
+}
+
 function studentManagementView() {
   if (!teacher) return route('Overview');
   main.innerHTML = `<section class="card"><h1>Student Management</h1>
@@ -3170,7 +3398,7 @@ async function verifyTeacherCode(factorId,code) {
 function teacherMfaChallengeView() {
   nav.innerHTML='<button type="button" id="sign-out-mfa">Sign out</button>';
   nav.querySelector('button').onclick=signOut;
-  main.innerHTML='<section class="card narrow"><h1>Verify teacher sign-in</h1><form id="teacher-mfa-signin"><label>Authenticator code <input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required></label><button class="primary actions">Verify code</button><p role="status"></p></form></section>';
+  main.innerHTML='<section class="card narrow"><h1>Verify sign-in</h1><form id="teacher-mfa-signin"><label>Authenticator code <input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required></label><button class="primary actions">Verify code</button><p role="status"></p></form></section>';
   const form=main.querySelector('form');
   form.onsubmit=async event=>{
     event.preventDefault();
@@ -3178,7 +3406,7 @@ function teacherMfaChallengeView() {
     button.disabled=true;
     try {
       await verifyTeacherCode(teacherFactor.id,form.elements.namedItem('code').value.trim());
-      route('Teacher profile');
+      route(platformAdmin?'Platform Admin':'Teacher Profile');
     } catch(error) {status.textContent=error.message;}
     finally{button.disabled=false;}
   };
@@ -3295,7 +3523,7 @@ function teacherMfaEnroll(panel) {
         submit.disabled=true;
         try{
           await verifyTeacherCode(enrollment.id,form.elements.namedItem('code').value.trim());
-          if(panel.isConnected)route('Teacher Profile',true);
+          if(panel.isConnected)route(platformAdmin?'Platform Admin':'Teacher Profile',true);
         }catch(error){notice.textContent=error.message;}
         finally{submit.disabled=false;}
       };
@@ -3908,7 +4136,7 @@ function showExamSubmission(attempt, afterSubmit) {
   void send();
 }
 
-const quizRoutes = new Map([["Overview","overview"],["Question bank","question-bank"],["Results","results"],["Student Management","students"],["College setup","students/college-setup"],["Student accounts","students/accounts"],["Exam performance","students/performance"],["Student requests","students/requests"],["Notifications","notifications"],["Live exam monitoring","live-monitoring"],["Scheduled exams","scheduled-exams"],["Teacher Profile","teacher/profile"],["My profile","my-profile"],["Sign in","sign-in"],["Password reset","password-reset"],["Import CSV","question-bank/import"],["Setup","exam/setup"],["System check","system-check"]]);
+const quizRoutes = new Map([["Overview","overview"],["Platform Admin","platform-admin"],["College Students","college-students"],["Question bank","question-bank"],["Results","results"],["Student Management","students"],["College setup","students/college-setup"],["Student accounts","students/accounts"],["Exam performance","students/performance"],["Student requests","students/requests"],["Notifications","notifications"],["Live exam monitoring","live-monitoring"],["Scheduled exams","scheduled-exams"],["Teacher Profile","teacher/profile"],["My profile","my-profile"],["Sign in","sign-in"],["Password reset","password-reset"],["Import CSV","question-bank/import"],["Setup","exam/setup"],["System check","system-check"]]);
 const teacherRoutes = new Set(['Question bank','Results','Student Management','College setup','Student accounts','Exam performance','Student requests','Notifications','Live exam monitoring','Teacher Profile','Import CSV']);
 const studentRoutes = new Set(['My profile','System check']);
 let requestedAfterSignIn;
@@ -3941,6 +4169,9 @@ function route(next, replace = false) {
   }
   if (next === 'Teacher profile' || next === 'Security') next = 'Teacher Profile';
   if (!quizRoutes.has(next)) next = 'Overview';
+  if (platformAdmin && authToken) next = 'Platform Admin';
+  else if (next === 'Platform Admin') next = authToken ? 'Overview' : 'Sign in';
+  if (collegeTeacher && authToken && !['Scheduled exams','College Students'].includes(next)) next = 'Scheduled exams';
   if (hosted) {
     const protectedPage = teacherRoutes.has(next) || studentRoutes.has(next) || ['Scheduled exams','Setup'].includes(next);
     if (!authToken && protectedPage) {
@@ -4043,6 +4274,18 @@ function syncHeaderAccount() {
 }
 
 function render(){const sessionButton=document.getElementById('header-session');sessionButton.hidden=!hosted;sessionButton.textContent=authToken?'Sign out':'Sign in';sessionButton.onclick=authToken?signOut:()=>route('Sign in');
+if (platformAdmin && authToken) {
+  nav.replaceChildren();
+  accountButton.hidden = true;
+  page = 'Platform Admin';
+  writeQuizPath(page,true);
+  if (!teacherFactor) {
+    main.innerHTML='<section class="card narrow"><h1>Set up admin verification</h1><p>Connect your authenticator app to continue.</p><div data-admin-mfa></div></section>';
+    return teacherMfaEnroll(main.querySelector('[data-admin-mfa]'));
+  }
+  if (tokenAal(authToken)!=='aal2') return teacherMfaChallengeView();
+  return platformAdminView();
+}
 if (studentNeedsSystemCheck()) {
   nav.replaceChildren();
   accountButton.hidden=true;
@@ -4058,7 +4301,20 @@ if(hosted&&teacher&&(!teacherFactor||tokenAal(authToken)!=='aal2')){
   writeQuizPath('Teacher Profile',true);
   page='Teacher Profile';
   return teacherFactor ? teacherMfaChallengeView() : teacherMfaSetupRequired();
-}syncProfilePresence();nav.innerHTML=(hosted?['Overview',...(teacher?['Question bank','Results','Student Management','Notifications','Live exam monitoring','Scheduled exams']:authToken?['Scheduled exams','System check']:[])]:['Overview','Question bank','Results']).map(x=>`<button aria-current="${x===page||(x==='Teacher Profile'&&(page==='Teacher profile'||page==='Security'))||(x==='Student Management'&&['College setup','Student accounts','Exam performance','Student requests'].includes(page))}" onclick="route(this.textContent)">${x}</button>`).join('');({'Overview':home,'Question bank':bank,'Results':()=>loadTeacherReport(historyView),'Notifications':teacherNotificationsView,'Live exam monitoring':teacherLiveExamView,'Scheduled exams':scheduledExamsView,'System check':examReadinessView,'Sign in':signInView,'Password reset':studentPasswordResetView,'Import CSV':csvImportView,'Student accounts':studentAccountsView,'Exam performance':()=>loadTeacherReport(()=>studentAccountsView('performance')),'Student requests':()=>studentAccountsView('requests'),'Teacher Profile':teacherSecurityView,'Teacher profile':teacherSecurityView,'Student Management':studentManagementView,'College setup':collegeSetupView,'Security':teacherSecurityView,'My profile':studentProfileView,'Setup':setup}[page]||home)()}
+}
+if (collegeTeacher && authToken) {
+  accountButton.hidden=true;
+  nav.replaceChildren();
+  if (page!=='College Students') page='Scheduled exams';
+  nav.innerHTML='<button type="button">Scheduled exams</button><button type="button">College Students</button>';
+  for(const button of nav.children){
+    button.setAttribute('aria-current',String(button.textContent===page));
+    button.onclick=()=>route(button.textContent);
+  }
+  writeQuizPath(page,true);
+  return page==='College Students'?collegeStudentProvisioningView():scheduledExamsView();
+}
+syncProfilePresence();nav.innerHTML=(hosted?['Overview',...(teacher?['Question bank','Results','Student Management','Notifications','Live exam monitoring','Scheduled exams']:authToken?['Scheduled exams','System check']:[])]:['Overview','Question bank','Results']).map(x=>`<button aria-current="${x===page||(x==='Teacher Profile'&&(page==='Teacher profile'||page==='Security'))||(x==='Student Management'&&['College setup','Student accounts','Exam performance','Student requests'].includes(page))}" onclick="route(this.textContent)">${x}</button>`).join('');({'Overview':home,'Question bank':bank,'Results':()=>loadTeacherReport(historyView),'Notifications':teacherNotificationsView,'Live exam monitoring':teacherLiveExamView,'Scheduled exams':scheduledExamsView,'System check':examReadinessView,'Sign in':signInView,'Password reset':studentPasswordResetView,'Import CSV':csvImportView,'Student accounts':studentAccountsView,'Exam performance':()=>loadTeacherReport(()=>studentAccountsView('performance')),'Student requests':()=>studentAccountsView('requests'),'Teacher Profile':teacherSecurityView,'Teacher profile':teacherSecurityView,'Student Management':studentManagementView,'College setup':collegeSetupView,'Security':teacherSecurityView,'My profile':studentProfileView,'Setup':setup}[page]||home)()}
 function home(){if(hosted&&!teacher){main.innerHTML='<section class="hero"><h1>Quiznexa exams</h1><p>Sign in with your student ID to start a camera-monitored exam.</p><button class="primary" onclick="route(\'Setup\')">' + (authToken?'Start exam':'Sign in') + '</button></section>';return;}main.innerHTML=`<section class="hero"><h1>Practice dashboard</h1><p>Build a timed quiz from your question bank.</p><button class="primary" onclick="route('Setup')">Start a quiz →</button></section><div class="stats">${[[questions.length,'Questions'],[subjects().length,'Subjects'],...(!hosted?[[results.length,'Quizzes completed']]:[])].map(([v,k])=>`<div class="stat"><b>${v}</b>${k}</div>`).join('')}</div><div class="columns"><section class="card"><h2>Your subjects</h2>${subjects().map(s=>{const n=questions.filter(q=>q.subject===s).length;return `<div class="item"><div class="row spread"><b>${esc(s)}</b><small>${n} questions</small></div><div class="line"><i style="width:${100*n/questions.length}%"></i></div></div>`}).join('')||'Add a question to get started.'}</section><section class="card"><h2>Recent results</h2>${hosted ? '<button onclick="route(\'Results\')">Open results</button>' : results.slice(0,3).map(r=>`<div class="item row spread"><b>${esc(r.subject)}</b><span class="tag">${r.score} / ${r.total}</span></div>`).join('')||'<p class="muted">Finish your first quiz to see your score here.</p>'}</section></div>`}
 function bank(){if(hosted&&!teacher)return route('Overview');main.innerHTML='<div class="row spread"><h1>Question bank</h1><button class="primary" onclick="edit()">Add question</button></div><div class="toolbar"><input id="search" aria-label="Search questions" placeholder="Search by question or subject"></div><div id="list"></div>';const search=document.querySelector('#search');search.oninput=()=>list(search.value);list('');if(hosted){const action=main.querySelector('button[onclick="edit()"]');action.hidden=!teacher;action.textContent='Import CSV';action.onclick=()=>route('Import CSV')}}
 function list(term){const matches=questions.filter(q=>(q.prompt+' '+q.subject).toLowerCase().includes(term.toLowerCase()));document.querySelector('#list').innerHTML=matches.map(q=>`<article class="card question"><small>${esc(q.subject)} · ${esc(q.difficulty)}</small><h3>${esc(q.prompt)}</h3>${hosted?'':`<div class="row actions"><button onclick="edit(${q.id})">Edit</button><button onclick="removeQuestion(${q.id})">Delete</button></div>`}</article>`).join('')||'No matching questions.'}
@@ -4096,7 +4352,7 @@ let readinessToken = null;
 let afterSystemCheckRoute = 'My profile';
 
 function studentNeedsSystemCheck() {
-  return Boolean(hosted && authToken && !teacher && readinessToken !== authToken);
+  return Boolean(hosted && authToken && !teacher && !platformAdmin && readinessToken !== authToken);
 }
 
 const examMinimumDownloadMbps = 2;
@@ -4917,6 +5173,7 @@ function scheduledExamsView() {
   main.innerHTML = `<section class="card"><h1>Scheduled exams</h1>
     ${teacher ? `${teacherExamGuide}<form id="schedule-create" class="student-management-section actions">
       <h2>Schedule an exam</h2>
+      ${teacherColleges.length?`<label>College <select name="college_id" required>${collegeTeacher?'':'<option value="">Existing Quiznexa workspace</option>'}${teacherColleges.map(c=>`<option value="${esc(c.college_id)}">${esc(c.college_name)}</option>`).join('')}</select></label>`:''}
       <label>Exam name <input name="title" maxlength="120" required></label>
       <div class="profile-form-fields">
         <label>Opens (IST) <input name="opens" type="datetime-local" required></label>
@@ -5026,7 +5283,7 @@ function scheduledExamsView() {
       }
       const content = custom ? {sets:readScheduledSets(builder)} : {questions:readScheduledCsv(await file.text())};
       await scheduledExamAction(custom ? 'create-custom' : 'create',{
-        title:fields.get('title').trim(),code:fields.get('code'),
+        title:fields.get('title').trim(),code:fields.get('code'),college_id:fields.get('college_id')||null,
         opens_at:opens.toISOString(),closes_at:closes.toISOString(),
         ...content,
       });
@@ -5280,6 +5537,13 @@ if (hosted && !isQuiznexaDeviceSupported(navigator.userAgent,navigator.userAgent
   startQuiznexa();
 
   function startQuiznexa() {
+    const invite = new URLSearchParams(location.hash.slice(1));
+    if (invite.get('type')==='invite' && invite.get('access_token')) {
+      const token=invite.get('access_token');
+      history.replaceState(null,'',location.pathname+location.search+'#/sign-in');
+      void invitedPasswordView(token);
+      return;
+    }
     main.innerHTML='<section class="card narrow"><h1>Opening Quiznexa</h1><p role="status">Checking your connection and session…</p></section>';
     load().then(()=>route(readQuizPath(),true)).catch(()=>{
       main.innerHTML='<section class="card narrow"><h1>Quiznexa could not connect</h1><p role="status">Check your connection, then try again in this tab.</p><div class="row actions"><button class="primary" id="retry-start">Try again</button><button id="restart-signin">Sign in again</button></div></section>';
