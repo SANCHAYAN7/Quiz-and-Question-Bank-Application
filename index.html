@@ -261,6 +261,13 @@ header nav button:last-child:not([aria-current=true]){border-color:transparent}
 [data-theme="dark"] :is(.err,.profile-status-draft,[data-scan-step="failed"] .scan-icon){color:#ffaaa7}
 [data-theme="dark"] :is(.presence-online,.profile-status-approved,[data-scan-step="passed"] .scan-icon){color:#83e1ab}
 [data-theme="dark"] #student-watermark text{fill:#a7bbff;fill-opacity:.19}
+.login-password-field{position:relative}
+.login-password-field input{padding-inline-end:52px}
+.login-password-field input::-ms-reveal{display:none}
+.login-password-toggle{position:absolute;inset-block:0;inset-inline-end:0;width:46px;display:grid;place-items:center;padding:0;border:0;background:transparent;color:var(--muted)}
+.login-password-toggle:hover{background:var(--accent-soft);color:var(--ink)}
+.login-password-toggle:focus-visible{outline-offset:-3px}
+.login-password-field input[type="password"]~button .password-eye-slash{display:none}
 </style>
 <header><div><div class="brand"><span class="quiznexa-logo" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" width="40" height="40" viewBox="0 0 40 40"><defs><linearGradient id="g" x2="1" y2="1" gradientUnits="objectBoundingBox"><stop stop-color="#526dff"/><stop offset="1" stop-color="#2839b5"/></linearGradient></defs><rect width="40" height="40" rx="11" fill="url(#g)"/><circle cx="18.5" cy="18.5" r="9" fill="none" stroke="white" stroke-width="3.5"/><path d="m22 22 8 8" stroke="#b8f5dd" stroke-width="3.5" stroke-linecap="round"/></svg></span>Quiznexa</div><nav aria-label="Workspace"></nav><div class="header-controls"><button type="button" id="theme-toggle" class="theme-toggle" aria-label="Dark mode" aria-pressed="false" title="Switch to dark mode"><span aria-hidden="true">☾</span></button><button type="button" id="header-account" class="header-account" hidden></button><button type="button" id="header-session" class="header-session" hidden></button></div></div></header><script>
 {
@@ -566,9 +573,18 @@ function mountAuthCaptcha(form, action) {
 }
 
 function signInView() {
-  main.innerHTML = '<section class="card"><h1>Sign in to Quiznexa</h1><p>Students use their name-and-roll ID and assigned password. Teachers use their verified account.</p><form class="actions" id="sign-in"><label>Email <input name="email" type="email" autocomplete="email" required></label><label>Password <input name="password" type="password" autocomplete="current-password" minlength="6" required></label><div class="actions" data-auth-captcha hidden></div><div class="row actions"><button class="primary">Sign in</button><button type="button" id="forgot-password">Request password reset</button></div><p class="actions" id="auth-status" role="status"></p></form></section>';
+  main.innerHTML = '<section class="card"><h1>Sign in to Quiznexa</h1><p>Students use their name-and-roll ID and assigned password. Teachers use their verified account.</p><form class="actions" id="sign-in"><label>Email <input name="email" type="email" autocomplete="email" required></label><label for="sign-in-password">Password</label><div class="login-password-field"><input id="sign-in-password" name="password" type="password" autocomplete="current-password" minlength="6" required><button class="login-password-toggle" type="button" aria-label="Show password" title="Show password" aria-controls="sign-in-password"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.6-6 10-6 10 6 10 6-3.6 6-10 6-10-6-10-6Z"/><circle cx="12" cy="12" r="2.6"/><path class="password-eye-slash" d="m3 3 18 18"/></svg></button></div><div class="actions" data-auth-captcha hidden></div><div class="row actions"><button class="primary">Sign in</button><button type="button" id="forgot-password">Request password reset</button></div><p class="actions" id="auth-status" role="status"></p></form></section>';
   document.querySelector('#forgot-password').onclick = () => route('Password reset');
   const loginForm = document.querySelector('#sign-in');
+  const password = loginForm.elements.namedItem('password');
+  const visibilityButton = loginForm.querySelector('.login-password-toggle');
+  visibilityButton.onclick = () => {
+    const visible = password.type === 'password';
+    password.type = visible ? 'text' : 'password';
+    const label = visible ? 'Hide password' : 'Show password';
+    visibilityButton.setAttribute('aria-label', label);
+    visibilityButton.title = label;
+  };
   const captcha = mountAuthCaptcha(loginForm, 'login');
   loginForm.onsubmit = async event => {
     event.preventDefault();
