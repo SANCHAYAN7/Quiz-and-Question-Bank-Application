@@ -2959,10 +2959,11 @@ async function platformAdminView() {
       <label>College <select name="college_id" required></select></label>
       <label>Teacher email <input name="email" type="email" required></label>
       <button class="primary actions">Assign teacher</button><p role="status"></p></form>
-    <div class="actions" data-platform-list aria-live="polite"></div></section>`;
+    <div class="actions" data-platform-list aria-live="polite"></div><section data-platform-roster class="actions"></section></section>`;
   const panel=main.firstElementChild;
   const list=panel.querySelector('[data-platform-list]');
   const assign=panel.querySelector('[data-assign-teacher]');
+  const rosterPanel=panel.querySelector('[data-platform-roster]');
   const select=assign.elements.college_id;
   const run=(p_action,p_data={})=>supabase('/rest/v1/rpc/quiz_platform_manage',{
     method:'POST',body:JSON.stringify({p_action,p_data}),
@@ -2975,7 +2976,7 @@ async function platformAdminView() {
     if(colleges.some(c=>c.id===selected))select.value=selected;
     assign.hidden=!colleges.length;
     list.innerHTML=colleges.length?colleges.map(c=>`<article class="student-management-section actions">
-      <h2>${esc(c.name)}</h2>${teachers.filter(t=>t.college_id===c.id).map(t=>`<div class="item row spread">
+      <div class="row spread"><h2>${esc(c.name)}</h2><button type="button" data-roster="${esc(c.id)}" data-college-name="${esc(c.name)}">Student roster</button></div>${teachers.filter(t=>t.college_id===c.id).map(t=>`<div class="item row spread">
         <span>${esc(t.email)} · ${t.active?'Active':'Suspended'}</span>
         <button type="button" data-state="${t.active?'suspend-teacher':'reactivate-teacher'}" data-college="${esc(c.id)}" data-user="${esc(t.user_id)}">${t.active?'Suspend':'Reactivate'}</button>
       </div>`).join('')||'<p>No teachers assigned.</p>'}</article>`).join(''):'<p>No colleges added yet.</p>';
@@ -3010,7 +3011,55 @@ async function platformAdminView() {
     } catch(error){status.textContent=error.message;}
     finally {button.disabled=false;}
   };
+  async function showCollegeRoster(college, name) {
+    const runRoster=(p_action,p_data={})=>supabase('/rest/v1/rpc/quiz_college_roster',{
+      method:'POST',body:JSON.stringify({p_action,p_college_id:college,p_data}),
+    });
+    rosterPanel.innerHTML=`<article class="student-management-section">
+      <h2>${esc(name)} student roster</h2>
+      <form><label>Existing student email <input type="email" name="email" required></label>
+      <button class="primary actions">Assign student</button></form>
+      <p role="status"></p><div data-roster-students class="actions"></div></article>`;
+    const section=rosterPanel.firstElementChild;
+    const status=section.querySelector('[role="status"]');
+    const rows=section.querySelector('[data-roster-students]');
+    const form=section.querySelector('form');
+    async function refreshRoster() {
+      const students=await runRoster('list');
+      if(!section.isConnected)return;
+      rows.innerHTML=students.length?students.map(student=>`<div class="item row spread">
+        <span>${esc(student.name||student.email)} · ${esc(student.email)}${student.university_roll?' · '+esc(student.university_roll):''} · ${student.active?'Active':'Suspended'}</span>
+        <button type="button" data-student="${esc(student.user_id)}" data-change="${student.active?'suspend-student':'reactivate-student'}">${student.active?'Suspend membership':'Reactivate membership'}</button></div>`).join(''):'<p>No students assigned.</p>';
+    }
+    form.onsubmit=async event=>{
+      event.preventDefault();
+      const button=form.querySelector('button');
+      button.disabled=true;
+      try {
+        await runRoster('assign-student',{email:new FormData(form).get('email')});
+        form.reset();
+        status.textContent='Student assigned.';
+        await refreshRoster();
+      } catch(error) {status.textContent=error.message;}
+      finally {button.disabled=false;}
+    };
+    rows.onclick=async event=>{
+      const button=event.target.closest('[data-student]');
+      if(!button)return;
+      button.disabled=true;
+      try {
+        await runRoster(button.dataset.change,{user_id:button.dataset.student});
+        status.textContent='Student membership updated.';
+        await refreshRoster();
+      } catch(error){status.textContent=error.message;}
+      finally {button.disabled=false;}
+    };
+    section.scrollIntoView({block:'nearest'});
+    try {await refreshRoster();} catch(error){status.textContent=error.message;}
+  }
   list.onclick=async event=>{
+    const roster=event.target.closest('[data-roster]');
+    if(roster){await showCollegeRoster(roster.dataset.roster,roster.dataset.collegeName);return;}
     const button=event.target.closest('[data-state]');
     if(!button)return;
     button.disabled=true;
