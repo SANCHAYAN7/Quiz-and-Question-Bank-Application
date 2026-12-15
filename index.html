@@ -582,6 +582,33 @@ function mountAuthCaptcha(form, action) {
   };
 }
 
+async function invitedPasswordView(token) {
+  main.innerHTML='<section class="card narrow"><h1>Set up your Quiznexa account</h1><p role="status">Verifying your invitation…</p></section>';
+  const panel=main.firstElementChild;
+  try {
+    const account=await supabase('/auth/v1/user',{},token);
+    if(!panel.isConnected)return;
+    if(!account?.email_confirmed_at||!account.email)throw Error('This invitation is invalid or expired.');
+    panel.innerHTML=`<h1>Set up your Quiznexa account</h1><p>${esc(account.email)}</p>
+      <form class="actions"><label>New password <input name="password" type="password" autocomplete="new-password" minlength="12" maxlength="72" required></label>
+      <label>Confirm password <input name="confirmation" type="password" autocomplete="new-password" minlength="12" maxlength="72" required></label>
+      <button class="primary actions">Set password</button><p role="status"></p></form>`;
+    const form=panel.querySelector('form');
+    form.onsubmit=async event=>{
+      event.preventDefault();
+      const fields=new FormData(form),status=form.querySelector('[role="status"]'),button=form.querySelector('button');
+      if(fields.get('password')!==fields.get('confirmation')){status.textContent='Passwords must match.';return;}
+      button.disabled=true;
+      try {
+        await supabase('/auth/v1/user',{method:'PUT',body:JSON.stringify({password:fields.get('password')})},token);
+        panel.innerHTML='<h1>Password set</h1><p>Contact your platform admin if your college access is still pending.</p><button type="button">Back to sign in</button>';
+        panel.querySelector('button').onclick=()=>route('Sign in',true);
+      } catch(error){status.textContent=error.message;}
+      finally {button.disabled=false;}
+    };
+  } catch(error){if(panel.isConnected)panel.querySelector('[role="status"]').textContent=error.message;}
+}
+
 function signInView() {
   main.innerHTML = '<section class="card"><h1>Sign in to Quiznexa</h1><p>Students use their name-and-roll ID and assigned password. Teachers use their verified account.</p><form class="actions" id="sign-in"><label>Email <input name="email" type="email" autocomplete="email" required></label><label for="sign-in-password">Password</label><div class="login-password-field"><input id="sign-in-password" name="password" type="password" autocomplete="current-password" minlength="6" required><button class="login-password-toggle" type="button" aria-label="Show password" title="Show password" aria-controls="sign-in-password"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.6-6 10-6 10 6 10 6-3.6 6-10 6-10-6-10-6Z"/><circle cx="12" cy="12" r="2.6"/><path class="password-eye-slash" d="m3 3 18 18"/></svg></button></div><div class="actions" data-auth-captcha hidden></div><div class="row actions"><button class="primary">Sign in</button><button type="button" id="forgot-password">Request password reset</button></div><p class="actions" id="auth-status" role="status"></p></form></section>';
   document.querySelector('#forgot-password').onclick = () => route('Password reset');
@@ -2925,6 +2952,9 @@ async function platformAdminView() {
       <label>College name <input name="name" maxlength="160" required></label>
       <label>College identifier <input name="slug" pattern="[a-z0-9]+(-[a-z0-9]+)*" maxlength="80" placeholder="college-name" required></label>
       <button class="primary actions">Add college</button><p role="status"></p></form>
+    <form data-invite-teacher class="student-management-section actions"><h2>Invite a teacher</h2>
+      <label>Teacher email <input name="email" type="email" maxlength="254" required></label>
+      <button class="primary actions">Send invitation</button><p role="status"></p></form>
     <form data-assign-teacher class="student-management-section actions" hidden><h2>Assign verified teacher</h2>
       <label>College <select name="college_id" required></select></label>
       <label>Teacher email <input name="email" type="email" required></label>
@@ -2965,6 +2995,21 @@ async function platformAdminView() {
   }
   wire(panel.querySelector('[data-create-college]'),'create-college','College added.');
   wire(assign,'assign-teacher','Teacher assigned.');
+  const inviteForm=panel.querySelector('[data-invite-teacher]');
+  inviteForm.onsubmit=async event=>{
+    event.preventDefault();
+    const button=inviteForm.querySelector('button'),status=inviteForm.querySelector('[role="status"]');
+    button.disabled=true;
+    try {
+      const email=new FormData(inviteForm).get('email');
+      const outcome=await supabase('/functions/v1/quiz-invite-teacher',{
+        method:'POST',body:JSON.stringify({email}),
+      });
+      status.textContent=outcome.message;
+      inviteForm.reset();
+    } catch(error){status.textContent=error.message;}
+    finally {button.disabled=false;}
+  };
   list.onclick=async event=>{
     const button=event.target.closest('[data-state]');
     if(!button)return;
@@ -5364,6 +5409,13 @@ if (hosted && !isQuiznexaDeviceSupported(navigator.userAgent,navigator.userAgent
   startQuiznexa();
 
   function startQuiznexa() {
+    const invite = new URLSearchParams(location.hash.slice(1));
+    if (invite.get('type')==='invite' && invite.get('access_token')) {
+      const token=invite.get('access_token');
+      history.replaceState(null,'',location.pathname+location.search+'#/sign-in');
+      void invitedPasswordView(token);
+      return;
+    }
     main.innerHTML='<section class="card narrow"><h1>Opening Quiznexa</h1><p role="status">Checking your connection and session…</p></section>';
     load().then(()=>route(readQuizPath(),true)).catch(()=>{
       main.innerHTML='<section class="card narrow"><h1>Quiznexa could not connect</h1><p role="status">Check your connection, then try again in this tab.</p><div class="row actions"><button class="primary" id="retry-start">Try again</button><button id="restart-signin">Sign in again</button></div></section>';
