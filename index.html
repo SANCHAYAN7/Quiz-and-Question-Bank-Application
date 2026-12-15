@@ -622,9 +622,85 @@ async function invitedPasswordView(token) {
   } catch(error){if(panel.isConnected)panel.querySelector('[role="status"]').textContent=error.message;}
 }
 
+function phoneOtpForms({link = false} = {}) {
+  return `<form data-phone-send class="actions">
+    <label>Phone number including country code <input type="tel" name="phone" autocomplete="tel" placeholder="+91…" required></label>
+    ${link?'':'<div data-auth-captcha hidden></div>'}
+    <button class="primary actions">Send SMS code</button>
+  </form>
+  <form data-phone-verify class="actions" hidden>
+    <label>SMS code <input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required></label>
+    <button class="primary actions">Verify code</button>
+  </form><p class="actions" role="status"></p>`;
+}
+
+function wirePhoneOtp(panel,{link=false}={}) {
+  const send=panel.querySelector('[data-phone-send]');
+  const verify=panel.querySelector('[data-phone-verify]');
+  const status=panel.querySelector('[role="status"]');
+  const captcha=link?null:mountAuthCaptcha(panel,'login');
+  let sentTo='';
+  send.onsubmit=async event=>{
+    event.preventDefault();
+    const phone=new FormData(send).get('phone').trim().replace(/[\s()-]/g,'');
+    if(!/^\+[1-9]\d{7,14}$/.test(phone)){status.textContent='Enter a phone number with its country code.';return;}
+    if(captcha&&!captcha.ready()){status.textContent='Complete the CAPTCHA first.';return;}
+    const button=send.querySelector('button');
+    button.disabled=true;
+    try{
+      if(link)await supabase('/auth/v1/user',{method:'PUT',body:JSON.stringify({phone,channel:'sms'})});
+      else await supabase('/auth/v1/otp',{method:'POST',body:JSON.stringify({phone,channel:'sms',create_user:false,...captcha.fields()})},null);
+      sentTo=phone;
+      verify.hidden=false;
+      status.textContent='SMS requested. Enter the code sent to your phone.';
+      verify.elements.code.focus();
+    }catch(error){status.textContent=error.message;}
+    finally{captcha?.reset();button.disabled=false;}
+  };
+  verify.onsubmit=async event=>{
+    event.preventDefault();
+    if(!sentTo)return;
+    const button=verify.querySelector('button');
+    button.disabled=true;
+    try{
+      const token=new FormData(verify).get('code');
+      const result=await supabase('/auth/v1/verify',{
+        method:'POST',readBody:true,body:JSON.stringify({phone:sentTo,token,type:link?'phone_change':'sms'}),
+      },link?authToken:null);
+      if(link){
+        const account=await supabase('/auth/v1/user');
+        if(!account.phone_confirmed_at||account.phone?.replace(/^\+/,'')!==sentTo.slice(1))throw Error('Could not confirm the linked phone number.');
+        verify.hidden=true;
+        status.textContent='Phone verified. You can now sign in with SMS and your authenticator.';
+        return;
+      }
+      if(!result?.access_token)throw Error('Could not verify the SMS code.');
+      const access=await supabase('/rest/v1/rpc/quiz_college_access',{
+        method:'POST',body:'{}',
+      },result.access_token);
+      if(access?.platform_admin_enrolled!==true)throw Error('Use the phone number linked to your Admin account.');
+      saveQuizSession(result);
+      await load();
+      if(!platformAdmin||!authToken)throw Error('Admin sign-in could not be completed.');
+      route('Platform Admin',true);
+    }catch(error){status.textContent=error.message;}
+    finally{button.disabled=false;}
+  };
+}
+
+function adminPhoneSignInView() {
+  main.innerHTML=`<section class="card narrow"><h1>Admin phone sign-in</h1>
+    <p>Use the verified phone number linked in Platform Admin. Authenticator verification is still required.</p>
+    ${phoneOtpForms()}<button type="button" class="actions" data-back-password>Back to password sign-in</button></section>`;
+  const panel=main.firstElementChild;
+  panel.querySelector('[data-back-password]').onclick=signInView;
+  wirePhoneOtp(panel);
+}
+
 function signInView() {
-  main.innerHTML = '<section class="card"><h1>Sign in to Quiznexa</h1><p>Students use their name-and-roll ID and assigned password. Teachers use their verified account.</p><form class="actions" id="sign-in"><label>Email <input name="email" type="email" autocomplete="email" required></label><label for="sign-in-password">Password</label><div class="login-password-field"><input id="sign-in-password" name="password" type="password" autocomplete="current-password" minlength="6" required><button class="login-password-toggle" type="button" aria-label="Show password" title="Show password" aria-controls="sign-in-password"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.6-6 10-6 10 6 10 6-3.6 6-10 6-10-6-10-6Z"/><circle cx="12" cy="12" r="2.6"/><path class="password-eye-slash" d="m3 3 18 18"/></svg></button></div><div class="actions" data-auth-captcha hidden></div><div class="row actions"><button class="primary">Sign in</button><button type="button" id="forgot-password">Request password reset</button></div><p class="actions" id="auth-status" role="status"></p></form></section>';
+  main.innerHTML = '<section class="card"><h1>Sign in to Quiznexa</h1><p>Students use their name-and-roll ID and assigned password. Teachers use their verified account.</p><form class="actions" id="sign-in"><label>Email <input name="email" type="email" autocomplete="email" required></label><label for="sign-in-password">Password</label><div class="login-password-field"><input id="sign-in-password" name="password" type="password" autocomplete="current-password" minlength="6" required><button class="login-password-toggle" type="button" aria-label="Show password" title="Show password" aria-controls="sign-in-password"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.6-6 10-6 10 6 10 6-3.6 6-10 6-10-6-10-6Z"/><circle cx="12" cy="12" r="2.6"/><path class="password-eye-slash" d="m3 3 18 18"/></svg></button></div><div class="actions" data-auth-captcha hidden></div><div class="row actions"><button class="primary">Sign in</button><button type="button" id="forgot-password">Request password reset</button></div><p class="actions" id="auth-status" role="status"></p></form><button type="button" data-admin-phone>Admin phone sign-in</button></section>';
   document.querySelector('#forgot-password').onclick = () => route('Password reset');
+  main.querySelector('[data-admin-phone]').onclick=adminPhoneSignInView;
   const loginForm = document.querySelector('#sign-in');
   const password = loginForm.elements.namedItem('password');
   const visibilityButton = loginForm.querySelector('.login-password-toggle');
@@ -3012,6 +3088,7 @@ function collegeStudentProvisioningView() {
 
 async function platformAdminView() {
   main.innerHTML = `<section class="card"><h1>Platform Admin</h1>
+    <details class="student-management-section actions" data-link-phone><summary><strong>Link a phone for SMS sign-in</strong></summary>${phoneOtpForms({link:true})}</details>
     <form data-create-college class="student-management-section actions"><h2>Add college</h2>
       <label>College name <input name="name" maxlength="160" required></label>
       <label>College identifier <input name="slug" pattern="[a-z0-9]+(-[a-z0-9]+)*" maxlength="80" placeholder="college-name" required></label>
@@ -3028,6 +3105,7 @@ async function platformAdminView() {
   const list=panel.querySelector('[data-platform-list]');
   const assign=panel.querySelector('[data-assign-teacher]');
   const rosterPanel=panel.querySelector('[data-platform-roster]');
+  wirePhoneOtp(panel.querySelector('[data-link-phone]'),{link:true});
   const select=assign.elements.college_id;
   const run=(p_action,p_data={})=>supabase('/rest/v1/rpc/quiz_platform_manage',{
     method:'POST',body:JSON.stringify({p_action,p_data}),
