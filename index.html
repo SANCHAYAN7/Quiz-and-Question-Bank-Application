@@ -5538,7 +5538,7 @@ if (hosted && !isQuiznexaDeviceSupported(navigator.userAgent,navigator.userAgent
 
   function startQuiznexa() {
     const invite = new URLSearchParams(location.hash.slice(1));
-    if (invite.get('type')==='invite' && invite.get('access_token')) {
+    if (['invite','recovery'].includes(invite.get('type')) && invite.get('access_token')) {
       const token=invite.get('access_token');
       history.replaceState(null,'',location.pathname+location.search+'#/sign-in');
       void invitedPasswordView(token);
