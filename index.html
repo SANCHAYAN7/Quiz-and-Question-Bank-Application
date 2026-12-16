@@ -742,6 +742,23 @@ function adminPhoneSignInView() {
   wirePhoneOtp(panel);
 }
 
+function studentSetupView(tokenHash) {
+  main.innerHTML='<section class="card narrow"><h1>Set up your student account</h1><button type="button" class="primary">Continue to set password</button><p role="status"></p></section>';
+  const panel=main.firstElementChild, button=panel.querySelector('button');
+  const status=panel.querySelector('[role="status"]');
+  button.onclick=async()=>{
+    button.disabled=true;
+    try {
+      const result=await supabase('/auth/v1/verify',{
+        method:'POST',readBody:true,body:JSON.stringify({type:'recovery',token_hash:tokenHash}),
+      },null);
+      if(!result?.access_token||result.user?.app_metadata?.role!=='student')throw Error('This setup link is invalid or expired.');
+      if(panel.isConnected)await invitedPasswordView(result.access_token,'recovery');
+    }catch(error){status.textContent=error.message;}
+    finally{button.disabled=false;}
+  };
+}
+
 function signInView() {
   main.innerHTML = '<section class="card"><h1>Sign in to Quiznexa</h1><p>Students use their name-and-roll ID and assigned password. Teachers use their verified account.</p><form class="actions" id="sign-in"><label>Email <input name="email" type="email" autocomplete="email" required></label><label for="sign-in-password">Password</label><div class="login-password-field"><input id="sign-in-password" name="password" type="password" autocomplete="current-password" minlength="6" required><button class="login-password-toggle" type="button" aria-label="Show password" title="Show password" aria-controls="sign-in-password"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.6-6 10-6 10 6 10 6-3.6 6-10 6-10-6-10-6Z"/><circle cx="12" cy="12" r="2.6"/><path class="password-eye-slash" d="m3 3 18 18"/></svg></button></div><div class="actions" data-auth-captcha hidden></div><div class="row actions"><button class="primary">Sign in</button><button type="button" id="forgot-password">Request password reset</button></div><p class="actions" id="auth-status" role="status"></p></form><button type="button" data-admin-phone>Admin phone sign-in</button></section>';
   const resetLink = main.querySelector('#forgot-password');
@@ -3091,7 +3108,7 @@ async function collegeSetupView() {
   try {await refresh();} catch(error) {list.textContent=error.message;}
 }
 
-const studentWorkbookColumns = ['Quiznexa login ID','Full name','Class roll','University roll'];
+const studentWorkbookColumns = ['Quiznexa login ID','Full name','Class roll','University roll','College email'];
 let studentWorkbookLibrary;
 function loadStudentWorkbookLibrary() {
   if (window.XLSX?.read) return Promise.resolve(window.XLSX);
@@ -3112,17 +3129,18 @@ function parseStudentWorkbook(xlsx,buffer) {
   const sheet=workbook.Sheets.Students;
   if (!sheet?.['!ref']) throw Error('Use the Students tab in the downloaded template.');
   const original=xlsx.utils.decode_range(sheet['!fullref']||sheet['!ref']);
-  if(original.e.r>100||original.e.c>3)throw Error('Use only the four template columns and up to 100 student rows.');
+  if(original.e.r>100||original.e.c>4)throw Error('Use only the five template columns and up to 100 student rows.');
   const rows=xlsx.utils.sheet_to_json(sheet,{header:1,raw:false,defval:'',blankrows:true,range:0});
-  if(studentWorkbookColumns.some((name,i)=>String(rows[0]?.[i]??'').trim()!==name)) {
+  if(studentWorkbookColumns.slice(0,4).some((name,i)=>String(rows[0]?.[i]??'').trim()!==name)||
+      (original.e.c===4&&String(rows[0]?.[4]??'').trim()!==studentWorkbookColumns[4])) {
     throw Error('Keep the Students sheet headers exactly as shown in the template.');
   }
   const seen=new Set(),students=[],errors=[];
   for(const [index,values] of rows.slice(1).entries()){
-    const [id,name,roll,universityRoll]=values.slice(0,4).map(value=>String(value??'').trim());
-    if(!id&&!name&&!roll&&!universityRoll)continue;
+    const [id,name,roll,universityRoll,collegeEmail='']=values.slice(0,5).map(value=>String(value??'').trim());
+    if(!id&&!name&&!roll&&!universityRoll&&!collegeEmail)continue;
     const row=index+2,email=id.toLowerCase();
-    if([0,1,2,3].some(col=>sheet[xlsx.utils.encode_cell({r:row-1,c:col})]?.f!==undefined)){
+    if([0,1,2,3,4].some(col=>sheet[xlsx.utils.encode_cell({r:row-1,c:col})]?.f!==undefined)){
       errors.push('Row '+row+': replace formulas with plain values.');
       continue;
     }
@@ -3130,12 +3148,16 @@ function parseStudentWorkbook(xlsx,buffer) {
       errors.push('Row '+row+': check the Quiznexa login ID, full name and class roll.');
       continue;
     }
+    if(collegeEmail && (collegeEmail.length>254||!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(collegeEmail)||/@quiznexa\.ai$/i.test(collegeEmail))){
+      errors.push('Row '+row+': enter a valid separate college email.');
+      continue;
+    }
     if(seen.has(email)){
       errors.push('Row '+row+': duplicate login ID '+email+'.');
       continue;
     }
     seen.add(email);
-    students.push({row,email,name,roll,university_roll:universityRoll});
+    students.push({row,email,name,roll,university_roll:universityRoll,college_email:collegeEmail});
   }
   if(errors.length)throw Error(errors.join('\n'));
   if(!students.length)throw Error('Add at least one student row to the Students tab.');
@@ -3158,6 +3180,7 @@ function collegeStudentProvisioningView() {
       <label>Full name <input name="name" maxlength="120" required></label>
       <label>Class roll <input name="roll" maxlength="40" required></label>
       <label>University roll <input name="university_roll" maxlength="50"></label>
+      <label>College email for setup link <input name="college_email" type="email" maxlength="254"></label>
       <button class="primary actions">Create student</button><p role="status"></p>
       <p data-credentials hidden></p>
     </form>
@@ -3197,9 +3220,9 @@ function collegeStudentProvisioningView() {
       const sheet=xlsx.utils.aoa_to_sheet([studentWorkbookColumns]);
       sheet['!cols']=[{wch:34},{wch:36},{wch:19},{wch:24}];
       for(let row=1;row<=100;row++){
-        for(let col=0;col<4;col++)sheet[xlsx.utils.encode_cell({r:row,c:col})]={t:'s',v:'',z:'@'};
+        for(let col=0;col<5;col++)sheet[xlsx.utils.encode_cell({r:row,c:col})]={t:'s',v:'',z:'@'};
       }
-      sheet['!ref']='A1:D101';
+      sheet['!ref']='A1:E101';
       const workbook=xlsx.utils.book_new();
       xlsx.utils.book_append_sheet(workbook,sheet,'Students');
       xlsx.writeFile(workbook,'quiznexa-student-template.xlsx',{compression:true});
@@ -3231,8 +3254,8 @@ function collegeStudentProvisioningView() {
     importing=true;
     const controls=[college,workbookInput,validate,downloadPasswords,form.querySelector('[type="submit"]')];
     controls.forEach(control=>control.disabled=true);
-    const failed=[];
-    let created=0;
+    const failed=[],deliveryFailed=[];
+    let created=0,queued=0;
     const warn=event=>event.preventDefault();
     window.addEventListener('beforeunload',warn);
     try {
@@ -3243,12 +3266,14 @@ function collegeStudentProvisioningView() {
           const result=await supabase('/functions/v1/quiz-create-college-student',{
             method:'POST',readBody:true,body:JSON.stringify({...student,college_id:batch.collegeId}),
           });
-          if(!result?.email||!result.temporary_password)throw Error('The server did not confirm the account. Check the roster before retrying.');
+          if(!result?.email)throw Error('The server did not confirm the account. Check the roster before retrying.');
           created++;
-          createdLogins.push([result.email,result.temporary_password]);
+          if(result.temporary_password)createdLogins.push([result.email,result.temporary_password]);
+          else if(result.email_delivery==='queued')queued++;
+          else deliveryFailed.push('Row '+row+' ('+student.email+'): account created, setup email failed.');
         }catch(error){failed.push('Row '+row+' ('+student.email+'): '+error.message);}
       }
-      bulkStatus.textContent=[created+' created · '+failed.length+' failed',...failed].join('\n');
+      bulkStatus.textContent=[created+' created · '+queued+' emails queued · '+failed.length+' creation failures',...failed,...deliveryFailed].join('\n');
       downloadPasswords.hidden=!createdLogins.length;
       workbookInput.value='';
       void refreshRoster();
@@ -3321,7 +3346,9 @@ function collegeStudentProvisioningView() {
       });
       if (!form.isConnected)return;
       status.textContent='Student account created.';
-      credentials.textContent='Login: '+data.email+' · Initial password: '+data.temporary_password+' · Share these privately with the student.';
+      credentials.textContent=data.temporary_password
+        ? 'Login: '+data.email+' · Initial password: '+data.temporary_password+' · Share these privately with the student.'
+        : data.email_delivery==='queued'?'Setup email queued for '+fields.college_email+'.':'Account created. The setup email could not be sent.';
       credentials.hidden=false;
       form.reset();
       college.value=fields.college_id;
@@ -3648,7 +3675,27 @@ async function platformAdminView() {
     };
   }
   wire(panel.querySelector('[data-create-college]'),'create-college','College added.');
-  wire(assign,'assign-teacher','Teacher assigned.');
+  assign.onsubmit=async event=>{
+    event.preventDefault();
+    const button=assign.querySelector('button'),status=assign.querySelector('[role="status"]');
+    const values=Object.fromEntries(new FormData(assign));
+    values.email=values.email.trim().toLowerCase();
+    button.disabled=true;
+    try{
+      await run('assign-teacher',values);
+      status.textContent='Teacher assigned. Requesting setup email…';
+      try {
+        await refresh();
+        const teacher=platformData?.teachers.find(row=>row.college_id===values.college_id&&row.email.toLowerCase()===values.email);
+        if(!teacher)throw Error('Open the teacher list to retry.');
+        await supabase('/functions/v1/quiz-college-password',{
+          method:'POST',body:JSON.stringify({action:'teacher-recovery',college_id:teacher.college_id,user_id:teacher.user_id}),
+        });
+        status.textContent='Teacher assigned and setup email requested.';
+      }catch(error){status.textContent='Teacher assigned. Email could not be confirmed: '+error.message;}
+    }catch(error){status.textContent=error.message;}
+    finally{button.disabled=false;}
+  };
   const inviteForm=panel.querySelector('[data-invite-teacher]');
   inviteForm.onsubmit=async event=>{
     event.preventDefault();
@@ -6590,6 +6637,12 @@ if (hosted && !isQuiznexaDeviceSupported(navigator.userAgent,navigator.userAgent
 
   function startQuiznexa() {
     const invite = new URLSearchParams(location.hash.slice(1));
+    if(portalRole==='student'&&invite.get('type')==='student_setup'&&invite.get('token_hash')){
+      const hash=invite.get('token_hash');
+      history.replaceState(null,'',location.pathname+location.search+'#/sign-in');
+      studentSetupView(hash);
+      return;
+    }
     if (['invite','recovery'].includes(invite.get('type')) && invite.get('access_token')) {
       const token=invite.get('access_token');
       history.replaceState(null,'',location.pathname+location.search+'#/sign-in');
