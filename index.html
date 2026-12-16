@@ -376,11 +376,18 @@ function expiresSoon(token) {
   } catch { return false; }
 }
 
+function quizApiUrl(path) {
+  if (portalRole && /^\/functions\/v1\/(quiz-exams|quiz-csv-import|quiz-password-request)(?:\?|$)/.test(path)) {
+    return path.replace('/functions/v1/', '/quiz-api/');
+  }
+  return database + path;
+}
+
 async function quizFetch(path,options,token) {
   const controller=new AbortController();
   const timer=setTimeout(()=>controller.abort(),18000);
   try {
-    const response=await fetch(database+path,{
+    const response=await fetch(quizApiUrl(path),{
       cache:'no-store',...options,
       signal:options.signal || controller.signal,
       headers:{
@@ -821,7 +828,7 @@ function csvImportView() {
     button.disabled = true;
     status.textContent = 'Uploading questions…';
     try {
-      const response = await fetch(database + '/functions/v1/quiz-csv-import', {
+      const response = await fetch(quizApiUrl('/functions/v1/quiz-csv-import'), {
         method: 'POST',
         headers: {
           apikey: publicKey,
@@ -1711,7 +1718,7 @@ function studentPasswordResetView() {
     button.disabled = true;
     status.textContent = 'Sending request…';
     try {
-      const response = await fetch(database + '/functions/v1/quiz-password-request', {
+      const response = await fetch(quizApiUrl('/functions/v1/quiz-password-request'), {
         method: 'POST', headers: {apikey: publicKey, 'Content-Type': 'application/json'},
         body: JSON.stringify({name, collegeEmail, makautRoll, password, confirmation}),
       });
@@ -3115,7 +3122,7 @@ function collegeStudentProvisioningView() {
     try {
       const fields=Object.fromEntries(new FormData(form));
       const data=await supabase('/functions/v1/quiz-create-college-student',{
-        method:'POST',body:JSON.stringify(fields),
+        method:'POST',readBody:true,body:JSON.stringify(fields),
       });
       if (!form.isConnected)return;
       status.textContent='Student account created.';
