@@ -3187,12 +3187,13 @@ async function platformAdminView() {
       <label>College <select name="college_id" required></select></label>
       <label>Teacher email <input name="email" type="email" required></label>
       <button class="primary actions">Assign teacher</button><p role="status"></p></form>
-    <label class="actions">Find a college or teacher <input type="search" data-platform-search placeholder="College name or Teacher email"></label><p data-platform-count class="muted" aria-live="polite"></p><div class="actions" data-platform-list aria-live="polite"></div><section data-platform-roster class="actions"></section></section>`;
+    <label class="actions">Find a college or teacher <input type="search" data-platform-search placeholder="College name or Teacher email"></label><p data-platform-count class="muted" aria-live="polite"></p><section class="student-management-section actions" data-college-setup-status></section><div class="actions" data-platform-list aria-live="polite"></div><section data-platform-roster class="actions"></section></section>`;
   const panel=main.firstElementChild;
   const list=panel.querySelector('[data-platform-list]');
   const assign=panel.querySelector('[data-assign-teacher]');
   const rosterPanel=panel.querySelector('[data-platform-roster]');
   const platformSearch=panel.querySelector('[data-platform-search]');
+  const setupStatus=panel.querySelector('[data-college-setup-status]');
   const platformCount=panel.querySelector('[data-platform-count]');
   let platformData=null;
   wirePhoneOtp(panel.querySelector('[data-link-phone]'),{link:true});
@@ -3207,6 +3208,10 @@ async function platformAdminView() {
     select.replaceChildren(...colleges.map(c=>new Option(c.name,c.id)));
     if(colleges.some(c=>c.id===selected))select.value=selected;
     assign.hidden=!colleges.length;
+    const ready=new Set(teachers.filter(t=>t.active).map(t=>t.college_id));
+    const waiting=colleges.filter(c=>!ready.has(c.id));
+    setupStatus.innerHTML=`<h2>College onboarding</h2><p>${ready.size} colleges with an active teacher · ${waiting.length} waiting for an active teacher</p>
+      ${waiting.length?`<ul>${waiting.map(c=>`<li>${esc(c.name)}</li>`).join('')}</ul>`:''}`;
     platformData={colleges,teachers};
     renderColleges();
   }
@@ -5365,6 +5370,21 @@ function openStudentExamInstructions(button, status) {
   status.textContent = 'Instructions opened. You have used your one popup for this sign-in.';
 }
 
+function scheduledResultCsv(rows,date) {
+  function escapeCell(value) {
+    let text = String(value ?? '');
+    if (/^[\s\p{Cc}]*[=+\-@＝＋－＠]|^[\t\r\n]/u.test(text)) text = "'" + text;
+    return '"' + text.replace(/"/g,'""') + '"';
+  }
+  const fields = [['Student','Student ID','Set','Status','Score','Maximum','Submitted (IST)']];
+  for (const row of rows) {
+    const state = row.pending_draft ? 'Draft awaiting review' : row.needs_grading ? 'Grading pending' : 'Graded';
+    fields.push([row.full_name,row.student_id,row.set_label,state,
+      row.pending_draft||row.needs_grading?'':row.score,row.total,row.submitted_at?date(row.submitted_at):'']);
+  }
+  return '\ufeff'+fields.map(values=>values.map(escapeCell).join(',')).join('\r\n')+'\r\n';
+}
+
 function scheduledExamCalendar(exam,now = new Date()) {
   const stamp = value => new Date(value).toISOString().replace(/[-:]|\.\d{3}/g,'');
   const title = String(exam.title).replace(/\\/g,'\\\\').replace(/\r\n|\r|\n/g,'\\n').replace(/[,;]/g,'\\$&');
@@ -5420,6 +5440,7 @@ function scheduledExamsView() {
       <label>Status <select data-exam-filter><option value="">All exams</option><option value="upcoming">Upcoming</option><option value="open">Open now</option><option value="closed">Closed</option><option value="cancelled">Cancelled</option>${teacher?'':'<option value="submitted">Submitted</option>'}</select></label>
     </div>
     <p class="muted" data-exam-count aria-live="polite"></p>
+    ${teacher?'':'<section class="student-management-section" data-next-exam hidden></section>'}
     <section data-scheduled-management class="actions"></section><div data-scheduled-list aria-live="polite"></div><section data-scheduled-results class="actions"></section>
   </section>`;
   const panel = main.firstElementChild;
@@ -5469,6 +5490,12 @@ function scheduledExamsView() {
     const visible=exams.filter(exam=>exam.title.toLowerCase().includes(term)&&
       (!state||(state==='submitted'?Boolean(exam.submitted_at):exam.state===state)));
     count.textContent=visible.length+' of '+exams.length+' exams';
+    const nextPanel=panel.querySelector('[data-next-exam]');
+    if(nextPanel){
+      const next=exams.filter(exam=>exam.state==='upcoming').sort((a,b)=>Date.parse(a.opens_at)-Date.parse(b.opens_at))[0];
+      nextPanel.hidden=!next;
+      nextPanel.innerHTML=next?`<h3>Next scheduled exam</h3><p><strong>${esc(next.title)}</strong> · Opens ${esc(date(next.opens_at))} IST</p>`:'';
+    }
       list.innerHTML = visible.map(exam => {
         const state = exam.submitted_at ? 'Submitted' : exam.state === 'open' ? 'Open now' : exam.state === 'upcoming' ? 'Upcoming' : exam.state === 'cancelled' ? 'Cancelled' : 'Closed';
         return `<article class="card actions">
@@ -5626,12 +5653,45 @@ function scheduledExamsView() {
     try {
       const rows=await scheduledExamAction('results',{schedule_id:exam.id});
       if(request!==resultsRequest || !resultsPanel.isConnected)return;
-      resultsPanel.innerHTML=`<h2>${esc(exam.title)} results</h2>`+(rows.length?
-        `<div class="tablewrap"><table><thead><tr><th>Student</th><th>Set</th><th>Score</th><th>Submitted (IST)</th><th>Answers</th></tr></thead>
-        <tbody>${rows.map(row=>`<tr><td>${esc(row.full_name)} · ${esc(row.student_id)}</td>
-          <td>${esc(row.set_label||'—')}</td><td>${row.pending_draft?'Awaiting teacher acceptance':row.score+'/'+row.total+(row.needs_grading?' · grading pending':'')}</td>
-          <td>${row.submitted_at?esc(date(row.submitted_at)):'—'}</td><td>${row.pending_draft?'<button type="button" data-review-attempt="'+esc(row.attempt_id)+'">Review saved answers</button>':row.set_label?'<button type="button" data-review-attempt="'+esc(row.attempt_id)+'">'+(row.needs_grading?'Mark answers':'View answers')+'</button>':'—'}</td></tr>`).join('')}</tbody></table></div>`:
+      const stateOf=row=>row.pending_draft?'draft':row.needs_grading?'pending':'graded';
+      const totals=rows.reduce((acc,row)=>{
+        acc[stateOf(row)]++;
+        return acc;
+      },{draft:0,pending:0,graded:0});
+      resultsPanel.innerHTML=`<h2>${esc(exam.title)} results</h2><p>${totals.graded} graded · ${totals.pending} need grading · ${totals.draft} drafts to review</p>`+(rows.length?
+        `<div class="profile-form-fields"><label>Find a result <input type="search" data-result-search placeholder="Student name or ID"></label>
+          <label>Review status <select data-result-filter><option value="">All attempts</option><option value="draft">Drafts to review</option><option value="pending">Needs grading</option><option value="graded">Graded</option></select></label></div>
+        <p class="muted" data-result-count aria-live="polite"></p>
+        <button type="button" data-results-export>Download filtered marks CSV</button><div data-result-table></div>`:
         '<p>No submitted attempts yet.</p>')+'<section data-scheduled-review></section>';
+      const search=resultsPanel.querySelector('[data-result-search]');
+      if(search){
+        const filter=resultsPanel.querySelector('[data-result-filter]');
+        const table=resultsPanel.querySelector('[data-result-table]');
+        const count=resultsPanel.querySelector('[data-result-count]');
+        const download=resultsPanel.querySelector('[data-results-export]');
+        let visible=rows;
+        function renderResults(){
+          const term=search.value.trim().toLowerCase(),status=filter.value;
+          visible=rows.filter(row=>[row.full_name,row.student_id].some(value=>String(value??'').toLowerCase().includes(term))&&(!status||stateOf(row)===status));
+          count.textContent=visible.length+' of '+rows.length+' attempts';
+          download.disabled=!visible.length;
+          table.innerHTML=visible.length?`<div class="tablewrap"><table><thead><tr><th>Student</th><th>Set</th><th>Score</th><th>Submitted (IST)</th><th>Answers</th></tr></thead>
+        <tbody>${visible.map(row=>`<tr><td>${esc(row.full_name)} · ${esc(row.student_id)}</td>
+          <td>${esc(row.set_label||'—')}</td><td>${row.pending_draft?'Awaiting teacher acceptance':row.score+'/'+row.total+(row.needs_grading?' · grading pending':'')}</td>
+          <td>${row.submitted_at?esc(date(row.submitted_at)):'—'}</td><td>${row.pending_draft?'<button type="button" data-review-attempt="'+esc(row.attempt_id)+'">Review saved answers</button>':row.set_label?'<button type="button" data-review-attempt="'+esc(row.attempt_id)+'">'+(row.needs_grading?'Mark answers':'View answers')+'</button>':'—'}</td></tr>`).join('')}</tbody></table></div>`:'<p>No attempts match these filters.</p>';
+        }
+        search.oninput=filter.onchange=renderResults;
+        download.onclick=()=>{
+          const url=URL.createObjectURL(new Blob([scheduledResultCsv(visible,date)],{type:'text/csv;charset=utf-8'}));
+          const link=document.createElement('a');
+          link.href=url;
+          link.download='quiznexa-exam-marks.csv';
+          link.click();
+          setTimeout(()=>URL.revokeObjectURL(url),1000);
+        };
+        renderResults();
+      }
       resultsPanel.onclick=event=>{
         const button=event.target.closest('[data-review-attempt]');
         if(!button)return;
