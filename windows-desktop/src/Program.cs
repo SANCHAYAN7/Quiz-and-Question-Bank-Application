@@ -1,12 +1,13 @@
 using System.Diagnostics;
 using System.Media;
+using System.Runtime.InteropServices;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
 
 internal static class Program
 {
     [STAThread]
-    private static void Main()
+    private static void Main(string[] args)
     {
         ApplicationConfiguration.Initialize();
         using var singleInstance = new Mutex(true, @"Local\Quiznexa.ExamBrowser", out bool fresh);
@@ -15,7 +16,7 @@ internal static class Program
             MessageBox.Show("Quiznexa is already open.", "Quiznexa Exam Browser");
             return;
         }
-        Application.Run(new ExamWindow());
+        Application.Run(new ExamWindow(args.Contains("--managed-shell", StringComparer.Ordinal)));
     }
 }
 
@@ -40,10 +41,16 @@ internal sealed class ExamWindow : Form
     private readonly Button retry = new() { AutoSize = true, Text = "Run system check" };
     private readonly Panel stage = new() { Dock = DockStyle.Fill, BackColor = Color.FromArgb(244, 247, 255) };
     private readonly System.Windows.Forms.Timer statusTimer = new() { Interval = 2000 };
+    private readonly bool managedShell;
     private bool initialized, initializing, closing;
 
-    public ExamWindow()
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool ExitWindowsEx(uint flags, uint reason);
+
+    public ExamWindow(bool managedShell)
     {
+        this.managedShell = managedShell;
         Text = "Quiznexa Exam Browser";
         Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         Font = new Font("Segoe UI", 11);
@@ -99,7 +106,7 @@ internal sealed class ExamWindow : Form
     private Control BuildHeader()
     {
         var bar = new Panel { Dock = DockStyle.Fill, Padding = new Padding(15, 10, 15, 10), Margin = Padding.Empty, BackColor = Navy };
-        var exit = new Button { Text = "Exit Quiznexa", Dock = DockStyle.Right, Width = 150, FlatStyle = FlatStyle.Flat, ForeColor = Color.White };
+        var exit = new Button { Text = managedShell ? "End Windows session" : "Exit Quiznexa", Dock = DockStyle.Right, Width = 180, FlatStyle = FlatStyle.Flat, ForeColor = Color.White };
         exit.Click += (_, _) => RequestExit();
         var brand = new Label
         {
@@ -262,8 +269,16 @@ internal sealed class ExamWindow : Form
 
     private void RequestExit()
     {
-        if (MessageBox.Show(this, "Exit Quiznexa? An in-progress exam may require your teacher’s help to resume.",
+        if (MessageBox.Show(this, managedShell
+            ? "Sign out of the Windows exam session? Submit your exam before signing out."
+            : "Exit Quiznexa? An in-progress exam may require your teacher’s help to resume.",
             Text, MessageBoxButtons.OKCancel, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.OK) return;
+        if (managedShell)
+        {
+            if (!ExitWindowsEx(0, 0x00040000))
+                MessageBox.Show(this, "Windows could not sign out. Ask the exam supervisor for help.", Text);
+            return;
+        }
         closing = true;
         Close();
     }
