@@ -318,6 +318,15 @@ let platformAdmin = false;
 let teacherColleges = [];
 let collegeTeacher = false;
 const platformAdminEmail = 'sanchayanbera@outlook.in';
+const portalRole = ({
+  'quiznexa-admin.vercel.app': 'admin',
+  'quiznexa-teacher.vercel.app': 'teacher',
+  'quiznexa-student.vercel.app': 'student',
+})[location.hostname] || '';
+const portalName = {admin:'Admin',teacher:'Teacher',student:'Student'}[portalRole];
+const portalAccessError = () => Error('This account cannot sign in to the '+portalName+' portal.');
+if (portalName) document.title = 'Quiznexa '+portalName;
+
 
 function setStudentWatermark(email = '') {
   const watermark = document.getElementById('student-watermark');
@@ -367,11 +376,18 @@ function expiresSoon(token) {
   } catch { return false; }
 }
 
+function quizApiUrl(path) {
+  if (portalRole && /^\/functions\/v1\/(quiz-exams|quiz-csv-import|quiz-password-request)(?:\?|$)/.test(path)) {
+    return path.replace('/functions/v1/', '/quiz-api/');
+  }
+  return database + path;
+}
+
 async function quizFetch(path,options,token) {
   const controller=new AbortController();
   const timer=setTimeout(()=>controller.abort(),18000);
   try {
-    const response=await fetch(database+path,{
+    const response=await fetch(quizApiUrl(path),{
       cache:'no-store',...options,
       signal:options.signal || controller.signal,
       headers:{
@@ -497,18 +513,25 @@ async function load() {
     const account = await supabase('/auth/v1/user');
     const email = account.email?.toLowerCase() || '';
     if (email === platformAdminEmail) {
+      if (portalRole && portalRole !== 'admin') {clearQuizSession(); return;}
       const access = await supabase('/rest/v1/rpc/quiz_college_access',{method:'POST',body:'{}'});
       platformAdmin = access?.platform_admin_enrolled === true;
       if (!platformAdmin) {clearQuizSession(); return;}
       teacherFactor = (account.factors||[]).find(factor=>factor.status==='verified'&&factor.factor_type==='totp')||null;
       return;
     }
+    if (portalRole === 'admin') {clearQuizSession(); return;}
     teacher = email === teacherEmail && Boolean(account.email_confirmed_at);
     if (teacher || account.app_metadata?.role !== 'student') {
       const access = await supabase('/rest/v1/rpc/quiz_college_access',{method:'POST',body:'{}'});
       teacherColleges = (access?.memberships||[]).filter(m=>m.role==='teacher');
       collegeTeacher = !teacher && teacherColleges.length>0;
       teacher ||= collegeTeacher;
+    }
+    if ((portalRole === 'teacher' && !teacher) || (portalRole === 'student' && teacher)) {
+      teacher = false;
+      clearQuizSession();
+      return;
     }
     if (!teacher && (!studentLogin.test(email) || account.app_metadata?.role !== 'student')) {
       clearQuizSession();
@@ -595,13 +618,28 @@ function mountAuthCaptcha(form, action) {
   };
 }
 
-async function invitedPasswordView(token) {
+async function invitedPasswordView(token, linkType) {
   main.innerHTML='<section class="card narrow"><h1>Set up your Quiznexa account</h1><p role="status">Verifying your invitation…</p></section>';
   const panel=main.firstElementChild;
   try {
     const account=await supabase('/auth/v1/user',{},token);
     if(!panel.isConnected)return;
-    if(!account?.email_confirmed_at||!account.email)throw Error('This invitation is invalid or expired.');
+    if(!account?.email_confirmed_at||!account.email)throw Error('This password link is invalid or expired.');
+    if (portalRole) {
+      const email=account.email.toLowerCase();
+      const student=account.app_metadata?.role==='student';
+      const isAdmin=email===platformAdminEmail;
+      if (portalRole==='admin' || (portalRole==='teacher' && linkType!=='invite')) {
+        const access=await supabase('/rest/v1/rpc/quiz_college_access',{method:'POST',body:'{}'},token);
+        const allowed=portalRole==='admin'
+          ? isAdmin && access?.platform_admin_enrolled===true
+          : email===teacherEmail || access?.memberships?.some(m=>m.role==='teacher');
+        if (!allowed) throw portalAccessError();
+      } else if ((portalRole==='student' && !student) || (portalRole==='teacher' && (student || isAdmin))) {
+        throw portalAccessError();
+      }
+      if (!panel.isConnected) return;
+    }
     panel.innerHTML=`<h1>Set up your Quiznexa account</h1><p>${esc(account.email)}</p>
       <form class="actions"><label>New password <input name="password" type="password" autocomplete="new-password" minlength="12" maxlength="72" required></label>
       <label>Confirm password <input name="confirmation" type="password" autocomplete="new-password" minlength="12" maxlength="72" required></label>
@@ -689,6 +727,7 @@ function wirePhoneOtp(panel,{link=false}={}) {
 }
 
 function adminPhoneSignInView() {
+  if (portalRole && portalRole !== 'admin') return signInView();
   main.innerHTML=`<section class="card narrow"><h1>Admin phone sign-in</h1>
     <p>Use the verified phone number linked in Platform Admin. Authenticator verification is still required.</p>
     ${phoneOtpForms()}<button type="button" class="actions" data-back-password>Back to password sign-in</button></section>`;
@@ -699,8 +738,20 @@ function adminPhoneSignInView() {
 
 function signInView() {
   main.innerHTML = '<section class="card"><h1>Sign in to Quiznexa</h1><p>Students use their name-and-roll ID and assigned password. Teachers use their verified account.</p><form class="actions" id="sign-in"><label>Email <input name="email" type="email" autocomplete="email" required></label><label for="sign-in-password">Password</label><div class="login-password-field"><input id="sign-in-password" name="password" type="password" autocomplete="current-password" minlength="6" required><button class="login-password-toggle" type="button" aria-label="Show password" title="Show password" aria-controls="sign-in-password"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.6-6 10-6 10 6 10 6-3.6 6-10 6-10-6-10-6Z"/><circle cx="12" cy="12" r="2.6"/><path class="password-eye-slash" d="m3 3 18 18"/></svg></button></div><div class="actions" data-auth-captcha hidden></div><div class="row actions"><button class="primary">Sign in</button><button type="button" id="forgot-password">Request password reset</button></div><p class="actions" id="auth-status" role="status"></p></form><button type="button" data-admin-phone>Admin phone sign-in</button></section>';
-  document.querySelector('#forgot-password').onclick = () => route('Password reset');
-  main.querySelector('[data-admin-phone]').onclick=adminPhoneSignInView;
+  const resetLink = main.querySelector('#forgot-password');
+  const adminPhone = main.querySelector('[data-admin-phone]');
+  if (portalRole) {
+    main.querySelector('h1').textContent = 'Quiznexa '+portalName+' sign in';
+    main.querySelector('section > p').textContent = {
+      admin:'Sign in with your platform administrator account.',
+      teacher:'Sign in with your verified teacher account.',
+      student:'Sign in with your Quiznexa student ID and assigned password.',
+    }[portalRole];
+  }
+  resetLink.hidden = Boolean(portalRole && portalRole !== 'student');
+  resetLink.onclick = () => route('Password reset');
+  adminPhone.hidden = Boolean(portalRole && portalRole !== 'admin');
+  adminPhone.onclick = adminPhoneSignInView;
   const loginForm = document.querySelector('#sign-in');
   const password = loginForm.elements.namedItem('password');
   const visibilityButton = loginForm.querySelector('.login-password-toggle');
@@ -738,7 +789,7 @@ function signInView() {
       }
       saveQuizSession(account);
       await load();
-      if (!authToken) throw Error('This account is not registered for Quiznexa exams.');
+      if (!authToken) throw portalRole ? portalAccessError() : Error('This account is not registered for Quiznexa exams.');
       if (platformAdmin) {route('Platform Admin',true); return;}
       if (!teacher) void examAction('profile-login',{}).catch(()=>{});
       const requested = requestedAfterSignIn;
@@ -777,7 +828,7 @@ function csvImportView() {
     button.disabled = true;
     status.textContent = 'Uploading questions…';
     try {
-      const response = await fetch(database + '/functions/v1/quiz-csv-import', {
+      const response = await fetch(quizApiUrl('/functions/v1/quiz-csv-import'), {
         method: 'POST',
         headers: {
           apikey: publicKey,
@@ -1667,7 +1718,7 @@ function studentPasswordResetView() {
     button.disabled = true;
     status.textContent = 'Sending request…';
     try {
-      const response = await fetch(database + '/functions/v1/quiz-password-request', {
+      const response = await fetch(quizApiUrl('/functions/v1/quiz-password-request'), {
         method: 'POST', headers: {apikey: publicKey, 'Content-Type': 'application/json'},
         body: JSON.stringify({name, collegeEmail, makautRoll, password, confirmation}),
       });
@@ -3071,7 +3122,7 @@ function collegeStudentProvisioningView() {
     try {
       const fields=Object.fromEntries(new FormData(form));
       const data=await supabase('/functions/v1/quiz-create-college-student',{
-        method:'POST',body:JSON.stringify(fields),
+        method:'POST',readBody:true,body:JSON.stringify(fields),
       });
       if (!form.isConnected)return;
       status.textContent='Student account created.';
@@ -4247,6 +4298,11 @@ function route(next, replace = false) {
   }
   if (next === 'Teacher profile' || next === 'Security') next = 'Teacher Profile';
   if (!quizRoutes.has(next)) next = 'Overview';
+  if (portalRole && !authToken && next !== 'Sign in' &&
+      !(portalRole === 'student' && next === 'Password reset')) {
+    next = 'Sign in';
+    replace = true;
+  }
   if (platformAdmin && authToken) next = 'Platform Admin';
   else if (next === 'Platform Admin') next = authToken ? 'Overview' : 'Sign in';
   if (collegeTeacher && authToken && !['Scheduled exams','College Students'].includes(next)) next = 'Scheduled exams';
@@ -5619,7 +5675,7 @@ if (hosted && !isQuiznexaDeviceSupported(navigator.userAgent,navigator.userAgent
     if (['invite','recovery'].includes(invite.get('type')) && invite.get('access_token')) {
       const token=invite.get('access_token');
       history.replaceState(null,'',location.pathname+location.search+'#/sign-in');
-      void invitedPasswordView(token);
+      void invitedPasswordView(token,invite.get('type'));
       return;
     }
     main.innerHTML='<section class="card narrow"><h1>Opening Quiznexa</h1><p role="status">Checking your connection and session…</p></section>';
