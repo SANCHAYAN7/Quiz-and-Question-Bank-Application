@@ -40,7 +40,7 @@ static int WIN dialog(Handle h,const Wide *text,const Wide *title,unsigned flags
 static int WIN create(const Wide *exe,Wide *cmd,void *a,void *b,int c,Dword d,
                       void *e,const Wide *f,void *g,void *h) {
     (void)exe; (void)a; (void)b; (void)c; (void)d; (void)e; (void)f; (void)g; (void)h;
-    const Wide *url=W("https://quiznexa-student.vercel.app/#/sign-in --edge-kiosk-type=fullscreen");
+    const Wide *url=W("https://quiznexa-student.vercel.app/?kiosk=1#/sign-in --edge-kiosk-type=fullscreen");
     unsigned offset=length(cmd)-length(url);
     assert(equal(cmd+offset,url));
     launched=1;

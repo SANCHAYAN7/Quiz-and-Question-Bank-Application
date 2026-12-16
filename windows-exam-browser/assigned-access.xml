@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<AssignedAccessConfiguration xmlns="http://schemas.microsoft.com/AssignedAccess/2017/config" xmlns:v4="http://schemas.microsoft.com/AssignedAccess/2021/config">
+  <Profiles>
+    <Profile Id="{BDE1162A-A85E-4BA5-9DD8-19C627C6029A}">
+      <KioskModeApp v4:ClassicAppPath="%ProgramFiles(x86)%\Microsoft\Edge\Application\msedge.exe" v4:ClassicAppArguments="--kiosk https://quiznexa-student.vercel.app/?kiosk=1#/sign-in --edge-kiosk-type=fullscreen --no-first-run" />
+    </Profile>
+  </Profiles>
+  <Configs>
+    <Config>
+      <Account>.\QuiznexaExam</Account>
+      <DefaultProfile Id="{BDE1162A-A85E-4BA5-9DD8-19C627C6029A}" />
+    </Config>
+  </Configs>
+</AssignedAccessConfiguration>
