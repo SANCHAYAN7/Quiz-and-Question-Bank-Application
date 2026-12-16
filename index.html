@@ -693,6 +693,31 @@ async function invitedPasswordView(token, linkType) {
   } catch(error){if(panel.isConnected)panel.querySelector('[role="status"]').textContent=error.message;}
 }
 
+const studentSebDownload = '/Quiznexa-Student-Kiosk.seb';
+const officialSebDownload = 'https://safeexambrowser.org/download_en.html';
+
+function studentSebSession() {
+  return portalRole === 'student' &&
+    new URLSearchParams(location.search).get('kiosk') === '1' &&
+    /(?:^|\s)SEB\/\d+(?:\.\d+)+(?=\s|$)/i.test(navigator.userAgent);
+}
+
+function studentSebGuide() {
+  return `<section class="student-management-section actions" aria-label="Set up Safe Exam Browser">
+    <h2>Take scheduled exams in Safe Exam Browser</h2>
+    <ol>
+      <li>Download and install Safe Exam Browser for Windows.</li>
+      <li>Download and open the Quiznexa exam file. It opens the Student portal inside Safe Exam Browser.</li>
+      <li>Sign in, complete the system check, then open your scheduled exam and enter the teacher’s code.</li>
+      <li>Submit your exam before selecting <strong>Quit</strong>.</li>
+    </ol>
+    <div class="row actions">
+      <a class="button" href="${officialSebDownload}" target="_blank" rel="noopener noreferrer">Download Safe Exam Browser</a>
+      <a class="button primary" href="${studentSebDownload}" download>Download Quiznexa exam file</a>
+    </div>
+  </section>`;
+}
+
 function signInView() {
   main.innerHTML = '<section class="card"><h1>Sign in to Quiznexa</h1><p>Students use their name-and-roll ID and assigned password. Teachers use their verified account.</p><form class="actions" id="sign-in"><label>Email <input name="email" type="email" autocomplete="email" required></label><label for="sign-in-password">Password</label><div class="login-password-field"><input id="sign-in-password" name="password" type="password" autocomplete="current-password" minlength="6" required><button class="login-password-toggle" type="button" aria-label="Show password" title="Show password" aria-controls="sign-in-password"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.6-6 10-6 10 6 10 6-3.6 6-10 6-10-6-10-6Z"/><circle cx="12" cy="12" r="2.6"/><path class="password-eye-slash" d="m3 3 18 18"/></svg></button></div><div class="actions" data-auth-captcha hidden></div><div class="row actions"><button class="primary">Sign in</button><button type="button" id="forgot-password">Request password reset</button></div><p class="actions" id="auth-status" role="status"></p></form></section>';
   const resetLink = main.querySelector('#forgot-password');
@@ -703,6 +728,13 @@ function signInView() {
       teacher:'Sign in with your verified teacher account.',
       student:'Sign in with your Quiznexa student ID and assigned password.',
     }[portalRole];
+  }
+  if (portalRole === 'student') {
+    if (studentSebSession()) {
+      main.querySelector('h1').insertAdjacentHTML('afterend','<p>Safe Exam Browser · Quiznexa Student</p>');
+    } else {
+      main.querySelector('#sign-in').insertAdjacentHTML('afterend',studentSebGuide());
+    }
   }
   resetLink.hidden = Boolean(portalRole && portalRole !== 'student');
   resetLink.onclick = () => route('Password reset');
@@ -749,7 +781,7 @@ function signInView() {
       const requested = requestedAfterSignIn;
       requestedAfterSignIn = null;
       if (teacher) route(requested && (teacherRoutes.has(requested) || requested === 'Scheduled exams') ? requested : 'Teacher Profile',true);
-      else route(requested === 'Scheduled exams' || requested === 'Setup' ? requested : 'My profile',true);
+      else route(studentSebSession() ? 'Scheduled exams' : ['Scheduled exams','Setup'].includes(requested) ? requested : 'My profile',true);
     } catch (error) {
       status.textContent = error.message;
     } finally {
@@ -6193,6 +6225,7 @@ function scheduledExamCalendar(exam,now = new Date()) {
 
 function scheduledExamsView() {
   if (!authToken) return route('Sign in');
+  const needsSeb = portalRole === 'student' && !studentSebSession();
   main.innerHTML = `<section class="card"><h1>Scheduled exams</h1>
     ${teacher ? `${teacherExamGuide}<form id="schedule-create" class="student-management-section actions">
       <h2>Schedule an exam</h2>
@@ -6203,7 +6236,7 @@ function scheduledExamsView() {
         <label>Closes (IST) <input name="closes" type="datetime-local" required></label>
         <label>Access code <input name="code" inputmode="numeric" minlength="4" maxlength="4" pattern="[0-9]{4}" autocomplete="off" required></label>
       </div>
-      <p>Set a 4-digit code, such as 0427. Share it with students separately. Set the opening and closing times in IST.</p>
+      <p>Set a 4-digit code, share it with students separately, and set both times in IST. Students open scheduled exams using the Quiznexa file in Safe Exam Browser.</p>
       <label>Question source <select name="source"><option value="csv">Upload MCQ CSV</option><option value="custom">Build custom question sets</option></select></label>
       <div data-exam-csv><label>Question CSV <input name="csv" type="file" accept=".csv,text/csv" required></label>
       <p class="muted">Up to 100 questions. Header optional. Column order for files without a header: subject,difficulty,prompt,a,b,c,d,correct.</p></div>
@@ -6213,10 +6246,10 @@ function scheduledExamsView() {
         <div data-builder-sets></div><button type="button" class="actions" data-add-set>Add question set</button>
       </div>
       <button class="primary actions" type="submit">Schedule exam</button> <p role="status"></p>
-    </form>` : `<details class="student-management-section actions"><summary><strong>Exam instructions and fair-exam rules</strong></summary>${studentExamRules}</details><div class="row actions">
+    </form>` : `${needsSeb ? studentSebGuide() : ''}<details class="student-management-section actions"><summary><strong>Exam instructions and fair-exam rules</strong></summary>${studentExamRules}</details>${studentSebSession() ? '' : `<div class="row actions">
       <button type="button" data-open-student-instructions>Open instructions in a separate window</button>
       <span data-student-popup-status role="status"></span>
-    </div>`}
+    </div>`}`}
     <div class="row spread actions"><h2>Exam schedule</h2><button type="button" data-refresh-schedule>Refresh</button></div>
     <div class="profile-form-fields">
       <label>Search exams <input type="search" data-exam-search placeholder="Exam name"></label>
@@ -6288,7 +6321,9 @@ function scheduledExamsView() {
             <button type="button" data-manage="duplicate" data-exam="${esc(exam.id)}">Schedule a copy</button>
             ${exam.manageable ? `<button type="button" data-manage="reschedule" data-exam="${esc(exam.id)}">Reschedule / edit</button>
               <button type="button" data-manage="cancel" data-exam="${esc(exam.id)}">Cancel exam</button>` : ''}` :
-            exam.state === 'open' && !exam.started ? `<button type="button" class="primary" data-join="${esc(exam.id)}">Enter exam code</button>` :
+            exam.state === 'open' && !exam.started ? (needsSeb
+              ? `<a class="button primary" href="${studentSebDownload}" download>Open with Safe Exam Browser</a>`
+              : `<button type="button" class="primary" data-join="${esc(exam.id)}">Enter exam code</button>`) :
             exam.started && !exam.submitted_at && exam.state === 'open' ? '<p>Exam started. Continue in the original tab.</p>' : ''}
           ${exam.state==='upcoming'||exam.state==='open'?`<button type="button" data-calendar="${esc(exam.id)}">Add to calendar</button>`:''}
         </article>`;
@@ -6501,6 +6536,7 @@ function scheduledExamsView() {
 }
 
 function scheduledExamJoin(exam) {
+  if (portalRole === 'student' && !studentSebSession()) return route('Scheduled exams',true);
   if (!requireExamReadiness('Scheduled exams')) return;
   main.innerHTML = `<section class="card narrow"><h1>${esc(exam.title)}</h1>
     <form class="actions"><label>4-digit exam code <input name="code" type="password" inputmode="numeric" minlength="4" maxlength="4" pattern="[0-9]{4}" autocomplete="off" required></label>

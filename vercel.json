@@ -36,9 +36,22 @@
           "value": "off"
         }
       ]
+    },
+    {
+      "source": "/Quiznexa-Student-Kiosk.seb",
+      "headers": [
+        {
+          "key": "Content-Type",
+          "value": "application/octet-stream"
+        },
+        {
+          "key": "Content-Disposition",
+          "value": "attachment; filename=\"Quiznexa-Student-Kiosk.seb\""
+        }
+      ]
     }
   ],
-  "buildCommand": "mkdir -p site-output/vendor && cp index.html site-output/index.html && cp vendor/qrcode.min.js site-output/vendor/qrcode.min.js && head -c 524288 /dev/urandom > site-output/network-check.bin",
+  "buildCommand": "mkdir -p site-output/vendor && cp index.html site-output/index.html && cp vendor/qrcode.min.js site-output/vendor/qrcode.min.js && head -c 524288 /dev/urandom > site-output/network-check.bin && cp Quiznexa-Student-Kiosk.seb site-output/Quiznexa-Student-Kiosk.seb",
   "outputDirectory": "site-output",
   "rewrites": [
     {
