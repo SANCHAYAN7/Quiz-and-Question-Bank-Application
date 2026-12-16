@@ -3095,12 +3095,23 @@ function collegeStudentProvisioningView() {
       <label>University roll <input name="university_roll" maxlength="50"></label>
       <button class="primary actions">Create student</button><p role="status"></p>
       <p data-credentials hidden></p>
-    </form><section class="actions"><h2>College roster</h2><div data-teacher-roster aria-live="polite"></div></section></section>`;
+    </form><section class="actions"><h2>College roster</h2><label>Find a student <input type="search" data-teacher-search placeholder="Name, email or university roll"></label><p data-teacher-count class="muted" aria-live="polite"></p><div data-teacher-roster aria-live="polite"></div></section></section>`;
   const section=main.firstElementChild,form=section.querySelector('form');
   const status=form.querySelector('[role="status"]'),credentials=form.querySelector('[data-credentials]');
   const roster=section.querySelector('[data-teacher-roster]');
   const college=form.elements.college_id;
   let rosterRequest=0;
+  let students=null;
+  const rosterSearch=section.querySelector('[data-teacher-search]');
+  const studentCount=section.querySelector('[data-teacher-count]');
+  function renderRoster() {
+    if (!students) return;
+    const term=rosterSearch.value.trim().toLowerCase();
+    const found=students.filter(student=>[student.name,student.email,student.university_roll].some(value=>String(value??'').toLowerCase().includes(term)));
+    studentCount.textContent=found.length+' of '+students.length+' students';
+    roster.innerHTML=found.length?found.map(student=>`<p class="item">${esc(student.name||student.email)} · ${esc(student.email)} · ${student.active?'Active':'Suspended'} ${student.active?`<button type="button" data-reset-student="${esc(student.user_id)}">Reset password</button>`:''}</p>`).join(''):(students.length?'<p>No students match your search.</p>':'<p>No students assigned.</p>');
+  }
+  rosterSearch.oninput=renderRoster;
   async function refreshRoster() {
     const request=++rosterRequest;
     try {
@@ -3108,7 +3119,8 @@ function collegeStudentProvisioningView() {
         method:'POST',body:JSON.stringify({p_action:'list',p_college_id:college.value}),
       });
       if (!section.isConnected || request!==rosterRequest)return;
-      roster.innerHTML=data.length?data.map(student=>`<p class="item">${esc(student.name||student.email)} · ${esc(student.email)} · ${student.active?'Active':'Suspended'} ${student.active?`<button type="button" data-reset-student="${esc(student.user_id)}">Reset password</button>`:''}</p>`).join(''):'<p>No students assigned.</p>';
+      students=data;
+      renderRoster();
     } catch(error) {if(section.isConnected&&request===rosterRequest)roster.textContent=error.message;}
   }
   roster.onclick=async event=>{
@@ -3129,7 +3141,7 @@ function collegeStudentProvisioningView() {
     } catch(error){status.textContent=error.message;}
     finally {button.disabled=false;}
   };
-  college.onchange=()=>{credentials.hidden=true;credentials.textContent='';void refreshRoster();};
+  college.onchange=()=>{credentials.hidden=true;credentials.textContent='';students=null;roster.textContent='Loading students…';studentCount.textContent='';void refreshRoster();};
   form.onsubmit=async event=>{
     event.preventDefault();
     const button=form.querySelector('button');
@@ -3175,11 +3187,14 @@ async function platformAdminView() {
       <label>College <select name="college_id" required></select></label>
       <label>Teacher email <input name="email" type="email" required></label>
       <button class="primary actions">Assign teacher</button><p role="status"></p></form>
-    <div class="actions" data-platform-list aria-live="polite"></div><section data-platform-roster class="actions"></section></section>`;
+    <label class="actions">Find a college or teacher <input type="search" data-platform-search placeholder="College name or Teacher email"></label><p data-platform-count class="muted" aria-live="polite"></p><div class="actions" data-platform-list aria-live="polite"></div><section data-platform-roster class="actions"></section></section>`;
   const panel=main.firstElementChild;
   const list=panel.querySelector('[data-platform-list]');
   const assign=panel.querySelector('[data-assign-teacher]');
   const rosterPanel=panel.querySelector('[data-platform-roster]');
+  const platformSearch=panel.querySelector('[data-platform-search]');
+  const platformCount=panel.querySelector('[data-platform-count]');
+  let platformData=null;
   wirePhoneOtp(panel.querySelector('[data-link-phone]'),{link:true});
   const select=assign.elements.college_id;
   const run=(p_action,p_data={})=>supabase('/rest/v1/rpc/quiz_platform_manage',{
@@ -3192,13 +3207,23 @@ async function platformAdminView() {
     select.replaceChildren(...colleges.map(c=>new Option(c.name,c.id)));
     if(colleges.some(c=>c.id===selected))select.value=selected;
     assign.hidden=!colleges.length;
-    list.innerHTML=colleges.length?colleges.map(c=>`<article class="student-management-section actions">
+    platformData={colleges,teachers};
+    renderColleges();
+  }
+  function renderColleges() {
+    if(!platformData)return;
+    const {colleges,teachers}=platformData;
+    const term=platformSearch.value.trim().toLowerCase();
+    const visible=colleges.filter(c=>c.name.toLowerCase().includes(term)||teachers.some(t=>t.college_id===c.id&&t.email.toLowerCase().includes(term)));
+    platformCount.textContent=visible.length+' of '+colleges.length+' colleges · '+new Set(teachers.filter(t=>t.active).map(t=>t.user_id)).size+' active teacher accounts';
+    list.innerHTML=visible.length?visible.map(c=>`<article class="student-management-section actions">
       ${collegeLogo(c.name)}<div class="row spread"><h2>${esc(c.name)}</h2><button type="button" data-roster="${esc(c.id)}" data-college-name="${esc(c.name)}">Student roster</button></div><p>${teachers.filter(t=>t.college_id===c.id&&t.active).length} active teacher accounts · ${teachers.filter(t=>t.college_id===c.id&&!t.active).length} suspended</p>${teachers.filter(t=>t.college_id===c.id).map(t=>`<div class="item row spread">
         <span>${esc(t.email)} · ${t.active?'Active':'Suspended'}</span>
         ${t.active?`<button type="button" data-recover-teacher="${esc(t.user_id)}" data-college="${esc(c.id)}">Send password recovery</button><span role="status"></span>`:''}
         <button type="button" data-state="${t.active?'suspend-teacher':'reactivate-teacher'}" data-college="${esc(c.id)}" data-user="${esc(t.user_id)}">${t.active?'Suspend':'Reactivate'}</button>
-      </div>`).join('')||'<p>No teachers assigned.</p>'}</article>`).join(''):'<p>No colleges added yet.</p>';
+      </div>`).join('')||'<p>No teachers assigned.</p>'}</article>`).join(''):(colleges.length?'<p>No colleges or teachers match your search.</p>':'<p>No colleges added yet.</p>');
   }
+  platformSearch.oninput=renderColleges;
   function wire(form,action,message) {
     form.onsubmit=async event=>{
       event.preventDefault();
@@ -5340,6 +5365,29 @@ function openStudentExamInstructions(button, status) {
   status.textContent = 'Instructions opened. You have used your one popup for this sign-in.';
 }
 
+function scheduledExamCalendar(exam,now = new Date()) {
+  const stamp = value => new Date(value).toISOString().replace(/[-:]|\.\d{3}/g,'');
+  const title = String(exam.title).replace(/\\/g,'\\\\').replace(/\r\n|\r|\n/g,'\\n').replace(/[,;]/g,'\\$&');
+  const encoder = new TextEncoder();
+  const lines = [
+    'BEGIN:VCALENDAR','VERSION:2.0','PRODID:-//Quiznexa//Scheduled exams//EN','BEGIN:VEVENT',
+    'UID:'+exam.id+'@quiznexa','DTSTAMP:'+stamp(now),'DTSTART:'+stamp(exam.opens_at),
+    'DTEND:'+stamp(exam.closes_at),'SUMMARY:'+title,'END:VEVENT','END:VCALENDAR',
+  ];
+  return lines.map(line=>{
+    const parts=[];
+    let part='',size=0;
+    for (const char of line) {
+      const length=encoder.encode(char).length;
+      if (size+length>75) {parts.push(part);part=' ';size=1;}
+      part+=char;
+      size+=length;
+    }
+    parts.push(part);
+    return parts.join('\r\n');
+  }).join('\r\n')+'\r\n';
+}
+
 function scheduledExamsView() {
   if (!authToken) return route('Sign in');
   main.innerHTML = `<section class="card"><h1>Scheduled exams</h1>
@@ -5367,6 +5415,11 @@ function scheduledExamsView() {
       <span data-student-popup-status role="status"></span>
     </div>`}
     <div class="row spread actions"><h2>Exam schedule</h2><button type="button" data-refresh-schedule>Refresh</button></div>
+    <div class="profile-form-fields">
+      <label>Search exams <input type="search" data-exam-search placeholder="Exam name"></label>
+      <label>Status <select data-exam-filter><option value="">All exams</option><option value="upcoming">Upcoming</option><option value="open">Open now</option><option value="closed">Closed</option><option value="cancelled">Cancelled</option>${teacher?'':'<option value="submitted">Submitted</option>'}</select></label>
+    </div>
+    <p class="muted" data-exam-count aria-live="polite"></p>
     <section data-scheduled-management class="actions"></section><div data-scheduled-list aria-live="polite"></div><section data-scheduled-results class="actions"></section>
   </section>`;
   const panel = main.firstElementChild;
@@ -5387,6 +5440,9 @@ function scheduledExamsView() {
   let resultsRequest = 0;
   let refreshTimer;
   let lastList;
+  const search=panel.querySelector('[data-exam-search]');
+  const filter=panel.querySelector('[data-exam-filter]');
+  const count=panel.querySelector('[data-exam-count]');
   const date = value => new Date(value).toLocaleString('en-IN',{timeZone:'Asia/Kolkata'});
   async function refresh() {
     clearTimeout(refreshTimer);
@@ -5397,7 +5453,23 @@ function scheduledExamsView() {
       const signature = JSON.stringify(exams);
       if (signature === lastList) return;
       lastList = signature;
-      list.innerHTML = exams.map(exam => {
+      renderExams();
+    } catch (error) {
+      lastList = undefined;
+      if (list.isConnected) list.textContent = error.message;
+    } finally {
+      refreshButton.disabled = false;
+      if (list.isConnected) refreshTimer = setTimeout(refresh,15000);
+    }
+  }
+  function renderExams() {
+    if (lastList===undefined) return;
+    const term=search.value.trim().toLowerCase();
+    const state=filter.value;
+    const visible=exams.filter(exam=>exam.title.toLowerCase().includes(term)&&
+      (!state||(state==='submitted'?Boolean(exam.submitted_at):exam.state===state)));
+    count.textContent=visible.length+' of '+exams.length+' exams';
+      list.innerHTML = visible.map(exam => {
         const state = exam.submitted_at ? 'Submitted' : exam.state === 'open' ? 'Open now' : exam.state === 'upcoming' ? 'Upcoming' : exam.state === 'cancelled' ? 'Cancelled' : 'Closed';
         return `<article class="card actions">
           <div class="row spread"><h3>${esc(exam.title)}</h3><span class="tag">${state}</span></div>
@@ -5408,16 +5480,11 @@ function scheduledExamsView() {
               <button type="button" data-manage="cancel" data-exam="${esc(exam.id)}">Cancel exam</button>` : ''}` :
             exam.state === 'open' && !exam.started ? `<button type="button" class="primary" data-join="${esc(exam.id)}">Enter exam code</button>` :
             exam.started && !exam.submitted_at && exam.state === 'open' ? '<p>Exam started. Continue in the original tab.</p>' : ''}
+          ${exam.state==='upcoming'||exam.state==='open'?`<button type="button" data-calendar="${esc(exam.id)}">Add to calendar</button>`:''}
         </article>`;
-      }).join('') || '<p>No scheduled exams.</p>';
-    } catch (error) {
-      lastList = undefined;
-      if (list.isConnected) list.textContent = error.message;
-    } finally {
-      refreshButton.disabled = false;
-      if (list.isConnected) refreshTimer = setTimeout(refresh,15000);
-    }
+      }).join('') || (exams.length?'<p>No exams match these filters.</p>':'<p>No scheduled exams.</p>');
   }
+  search.oninput=filter.onchange=renderExams;
   refreshButton.onclick = refresh;
   const create = panel.querySelector('#schedule-create');
   const builder=create?.querySelector('[data-exam-builder]');
@@ -5521,6 +5588,19 @@ function scheduledExamsView() {
     form.querySelector('input,button').focus({preventScroll:true});
   }
   list.onclick = async event => {
+    const calendar=event.target.closest('[data-calendar]');
+    if (calendar) {
+      const exam=exams.find(item=>item.id===calendar.dataset.calendar);
+      if (exam && ['upcoming','open'].includes(exam.state)) {
+        const url=URL.createObjectURL(new Blob([scheduledExamCalendar(exam)],{type:'text/calendar;charset=utf-8'}));
+        const link=document.createElement('a');
+        link.href=url;
+        link.download='quiznexa-exam.ics';
+        link.click();
+        setTimeout(()=>URL.revokeObjectURL(url),1000);
+      }
+      return;
+    }
     const control = event.target.closest('[data-manage]');
     if (teacher && control) {
       const exam = exams.find(exam => exam.id === control.dataset.exam);
