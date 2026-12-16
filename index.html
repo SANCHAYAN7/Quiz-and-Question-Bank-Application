@@ -293,7 +293,7 @@ header nav button:last-child:not([aria-current=true]){border-color:transparent}
   syncThemeButton();
 }
 </script>
-<aside id="portal-notice" class="student-management-section" role="status" hidden></aside><main id="main"></main><dialog id="editor"></dialog>
+<aside id="portal-notice" class="student-management-section" role="status" hidden></aside><main id="main"></main><footer class="actions" style="text-align:center;padding:0 16px 24px"><a id="portal-support-email" hidden>Contact support</a></footer><dialog id="editor"></dialog>
 <svg id="student-watermark" aria-hidden="true" focusable="false" hidden>
   <defs>
     <pattern id="student-watermark-tiles" width="300" height="108" patternUnits="userSpaceOnUse" patternTransform="rotate(-24)">
@@ -3350,6 +3350,19 @@ async function refreshPortalNotice() {
   }catch {notice.hidden=true;}
 }
 
+async function readSiteSettings() {
+  return supabase('/rest/v1/rpc/quiz_read_site_settings',{method:'POST',body:'{}'},null);
+}
+async function refreshSupportContact(){
+  if(!portalRole)return;
+  try{
+    const settings=await readSiteSettings();
+    const link=document.querySelector('#portal-support-email');
+    link.hidden=!settings.support_email;
+    if(settings.support_email)link.href='mailto:'+encodeURIComponent(settings.support_email);
+  }catch{}
+}
+
 async function platformBackendView() {
   const supabaseDashboard='https://supabase.com/dashboard/project/mvaslgwhipwlonmpntuv';
   const vercelDashboard='https://vercel.com/sanchayan7s-projects/quiznexa';
@@ -3376,7 +3389,13 @@ async function platformBackendView() {
     <p class="actions" data-backend-status role="status">Checking Supabase access…</p>
     <section class="student-management-section actions"><div class="row spread"><h2>Website settings</h2>
       <button type="button" data-admin-records>Manage colleges, teachers and students</button></div>
-      <h3>Portal announcements</h3><p>These messages appear on the selected portal’s sign-in page and after login. Leave a message blank to remove it.</p>
+      <form data-site-defaults class="actions"><h3>Support and exam defaults</h3>
+      <div class="profile-form-fields">
+        <label>Public support email <input type="email" name="support_email" maxlength="254" disabled></label>
+        <label>Default exam duration (minutes) <input type="number" name="duration" min="1" max="180" required disabled></label>
+        <label>Default opening delay (minutes) <input type="number" name="lead" min="1" max="1440" required disabled></label>
+      </div><button class="primary" disabled>Save settings</button><p role="status"></p></form>
+      <h3 class="actions">Portal announcements</h3><p>These messages appear on the selected portal’s sign-in page and after login. Leave a message blank to remove it.</p>
       <div class="profile-form-fields">
         ${['admin','teacher','student'].map(role=>`<form data-portal-notice-form="${role}">
           <label>${role[0].toUpperCase()+role.slice(1)} portal <textarea name="message" rows="3" maxlength="500" disabled></textarea></label>
@@ -3390,6 +3409,30 @@ async function platformBackendView() {
     </div></section>`).join('')}</section>`;
   const status=main.querySelector('[data-backend-status]');
   main.querySelector('[data-admin-records]').onclick=()=>route('Platform Admin');
+  const defaultsForm=main.querySelector('[data-site-defaults]');
+  const defaultsStatus=defaultsForm.querySelector('[role="status"]');
+  const defaultsButton=defaultsForm.querySelector('button');
+  void readSiteSettings().then(settings=>{
+    if(!defaultsForm.isConnected)return;
+    defaultsForm.elements.support_email.value=settings.support_email;
+    defaultsForm.elements.duration.value=settings.exam_duration_minutes;
+    defaultsForm.elements.lead.value=settings.exam_lead_minutes;
+    for(const element of defaultsForm.elements)element.disabled=false;
+  }).catch(error=>{defaultsStatus.textContent=error.message;});
+  defaultsForm.onsubmit=async event=>{
+    event.preventDefault();
+    const fields=new FormData(defaultsForm);
+    defaultsButton.disabled=true;
+    try {
+      await supabase('/rest/v1/rpc/quiz_platform_save_site_settings',{
+        method:'POST',body:JSON.stringify({p_support_email:fields.get('support_email'),
+          p_exam_duration_minutes:Number(fields.get('duration')),p_exam_lead_minutes:Number(fields.get('lead'))}),
+      });
+      defaultsStatus.textContent='Settings saved.';
+      void refreshSupportContact();
+    }catch(error){defaultsStatus.textContent=error.message;}
+    finally{defaultsButton.disabled=false;}
+  };
   for(const form of main.querySelectorAll('[data-portal-notice-form]')){
     const role=form.dataset.portalNoticeForm,input=form.elements.message,button=form.querySelector('button'),feedback=form.querySelector('[role="status"]');
     void supabase('/rest/v1/rpc/quiz_portal_notice',{method:'POST',body:JSON.stringify({p_portal:role})},null).then(message=>{
@@ -3442,6 +3485,9 @@ async function platformAdminView() {
         <label>College status <select data-all-student-filter><option value="">All students</option><option value="unassigned">Unassigned</option><option value="assigned">Assigned</option></select></label>
         <label>Assign selected student to <select data-all-student-college></select></label>
       </div>
+      <div class="row actions"><button type="button" data-select-visible>Select eligible visible students</button>
+      <button type="button" data-clear-student-selection>Clear selection</button>
+      <button type="button" class="primary" data-assign-selected disabled>Assign selected</button></div>
       <p data-all-student-count class="muted"></p><p data-all-student-status role="status"></p>
       <div data-all-student-list></div>
     </section>
@@ -3464,17 +3510,65 @@ async function platformAdminView() {
   const allCount=allStudents.querySelector('[data-all-student-count]');
   let directoryRows=[];
   let directoryBusy=false;
+  const selectedStudents=new Set();
+  const assignSelected=allStudents.querySelector('[data-assign-selected]');
+  const selectVisible=allStudents.querySelector('[data-select-visible]');
+  const clearSelected=allStudents.querySelector('[data-clear-student-selection]');
+  const eligible=row=>Boolean(row.uid)&&!row.college_id&&row.verified_student;
+  function updateStudentSelection(){
+    assignSelected.textContent='Assign selected ('+selectedStudents.size+')';
+    assignSelected.disabled=directoryBusy||!allCollege.value||!selectedStudents.size;
+    clearSelected.disabled=directoryBusy||!selectedStudents.size;
+  }
+  async function assignStudents(ids){
+    const destination=allCollege.selectedOptions[0];
+    if(directoryBusy||!destination?.value||!ids.length)return;
+    if(!confirm('Assign '+ids.length+' student(s) to '+destination.textContent+'? Their exam workspace will change.'))return;
+    directoryBusy=true;
+    allCollege.disabled=true;
+    allStatus.textContent='Assigning '+ids.length+' students…';
+    renderAllStudents();
+    try{
+      const response=await supabase('/rest/v1/rpc/quiz_platform_bulk_assign_students',{
+        method:'POST',body:JSON.stringify({p_college_id:destination.value,p_student_ids:ids}),
+      });
+      ids.forEach(id=>selectedStudents.delete(id));
+      allStatus.textContent=response.assigned+' students assigned to '+destination.textContent+'.';
+      await loadAllStudents();
+    }catch(error){allStatus.textContent=error.message;}
+    finally{directoryBusy=false;allCollege.disabled=false;if(panel.isConnected)renderAllStudents();}
+  }
+  assignSelected.onclick=()=>void assignStudents([...selectedStudents]);
+  clearSelected.onclick=()=>{selectedStudents.clear();renderAllStudents();};
   function renderAllStudents(){
     const term=allSearch.value.trim().toLowerCase(),filter=allFilter.value;
     const visible=directoryRows.filter(row=>
       (!filter||(filter==='assigned')===Boolean(row.college_id))&&
       [row.full_name,row.student_id,row.class_roll,row.makaut_roll,row.uid].some(value=>String(value??'').toLowerCase().includes(term)));
     allCount.textContent=visible.length+' of '+directoryRows.length+' students · '+directoryRows.filter(row=>!row.college_id).length+' unassigned';
-    allList.innerHTML=visible.length?`<div class="tablewrap"><table><thead><tr><th>Name</th><th>Login ID</th><th>Class roll</th><th>University roll</th><th>UID</th><th>College</th><th>Action</th></tr></thead><tbody>${visible.map((row,index)=>`<tr>
+    const available=visible.filter(eligible);
+    selectVisible.disabled=directoryBusy||!available.length;
+    selectVisible.onclick=()=>{
+      for(const row of available){if(selectedStudents.size>=100)break;selectedStudents.add(row.uid);}
+      renderAllStudents();
+    };
+    updateStudentSelection();
+    allList.innerHTML=visible.length?`<div class="tablewrap"><table><thead><tr><th>Select</th><th>Name</th><th>Login ID</th><th>Class roll</th><th>University roll</th><th>UID</th><th>College</th><th>Action</th></tr></thead><tbody>${visible.map((row,index)=>`<tr>
+      <td>${eligible(row)?`<input type="checkbox" data-select-student="${index}" aria-label="Select ${esc(row.full_name)}" ${selectedStudents.has(row.uid)?'checked':''} ${directoryBusy?'disabled':''}>`:'—'}</td>
       <td>${esc(row.full_name)}</td><td>${esc(row.student_id)}</td><td>${esc(row.class_roll??'')}</td><td>${esc(row.makaut_roll??'')}</td><td><code>${esc(row.uid??'')}</code></td>
       <td>${esc(row.college_name??'Unassigned')}${row.membership_active===false?' · Suspended':''}</td>
       <td>${row.college_id?`<button type="button" data-global-open="${index}">Open college</button>`:
         row.verified_student?`<button type="button" data-global-assign="${index}" ${!allCollege.value||directoryBusy?'disabled':''}>Assign student</button>`:'Login not verified'}</td></tr>`).join('')}</tbody></table></div>`:'<p>No students match these filters.</p>';
+    allList.onchange=event=>{
+      const box=event.target.closest('[data-select-student]');
+      if(!box)return;
+      const row=visible[Number(box.dataset.selectStudent)];
+      if(!row||!eligible(row))return;
+      if(!box.checked)selectedStudents.delete(row.uid);
+      else if(selectedStudents.size<100)selectedStudents.add(row.uid);
+      else{box.checked=false;allStatus.textContent='Select up to 100 students per assignment.';}
+      updateStudentSelection();
+    };
     allList.onclick=async event=>{
       const assignButton=event.target.closest('[data-global-assign]');
       const openButton=event.target.closest('[data-global-open]');
@@ -3483,21 +3577,9 @@ async function platformAdminView() {
         if(row)await showCollegeDetails(row.college_id,row.college_name,'students',row.uid);
         return;
       }
-      if(!assignButton||directoryBusy)return;
+      if(!assignButton)return;
       const row=visible[Number(assignButton.dataset.globalAssign)];
-      const destination=allCollege.selectedOptions[0];
-      if(!row||!destination?.value||!confirm('Assign '+row.full_name+' to '+destination.textContent+'? The student will move to that college’s exam workspace.'))return;
-      directoryBusy=true;
-      allStatus.textContent='Assigning student…';
-      renderAllStudents();
-      try{
-        await supabase('/rest/v1/rpc/quiz_college_roster',{
-          method:'POST',body:JSON.stringify({p_action:'assign-student',p_college_id:destination.value,p_data:{email:row.student_id}}),
-        });
-        allStatus.textContent='Student assigned to '+destination.textContent+'.';
-        await loadAllStudents();
-      }catch(error){allStatus.textContent=error.message;}
-      finally{directoryBusy=false;if(panel.isConnected)renderAllStudents();}
+      if(row&&eligible(row))await assignStudents([row.uid]);
     };
   }
   async function loadAllStudents(){
@@ -3505,6 +3587,8 @@ async function platformAdminView() {
       const rows=await supabase('/rest/v1/rpc/quiz_platform_student_directory',{method:'POST',body:'{}'});
       if(!panel.isConnected)return;
       directoryRows=rows;
+      const valid=new Set(rows.filter(eligible).map(row=>row.uid));
+      for(const uid of selectedStudents)if(!valid.has(uid))selectedStudents.delete(uid);
       renderAllStudents();
     }catch(error){if(panel.isConnected)allStatus.textContent=error.message;}
   }
@@ -6162,6 +6246,14 @@ function scheduledExamsView() {
   const create = panel.querySelector('#schedule-create');
   const builder=create?.querySelector('[data-exam-builder]');
   if (create) {
+    void readSiteSettings().then(settings=>{
+      const opens=create.elements.opens,closes=create.elements.closes;
+      if(!create.isConnected||opens.value||closes.value)return;
+      const opening=Math.ceil((Date.now()+settings.exam_lead_minutes*60000)/60000)*60000;
+      const ist=value=>new Date(value+330*60000).toISOString().slice(0,16);
+      opens.value=ist(opening);
+      closes.value=ist(opening+settings.exam_duration_minutes*60000);
+    }).catch(()=>{});
     const source=create.elements.namedItem('source');
     const csv=create.querySelector('[data-exam-csv]');
     const file=create.elements.namedItem('csv');
@@ -6494,6 +6586,7 @@ if (hosted && !isQuiznexaDeviceSupported(navigator.userAgent,navigator.userAgent
   window.addEventListener('hashchange',followQuizHistory);
   startQuiznexa();
   void refreshPortalNotice();
+  void refreshSupportContact();
 
   function startQuiznexa() {
     const invite = new URLSearchParams(location.hash.slice(1));
