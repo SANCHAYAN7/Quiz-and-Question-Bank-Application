@@ -149,7 +149,7 @@ static int launch(void) {
     if (!n || n>=1024 || !append(profile,1024,W("\\QuiznexaExamBrowser"))) return 0;
     if (!append(command,4096,W("\"")) || !append(command,4096,edge) ||
         !append(command,4096,W("\" --user-data-dir=\"")) || !append(command,4096,profile) ||
-        !append(command,4096,W("\" --disable-extensions --no-first-run --kiosk https://quiznexa-student.vercel.app/#/sign-in --edge-kiosk-type=fullscreen"))) return 0;
+        !append(command,4096,W("\" --disable-extensions --no-first-run --kiosk https://quiznexa-student.vercel.app/?kiosk=1#/sign-in --edge-kiosk-type=fullscreen"))) return 0;
     uintptr_t startup[13]={0}, process[3]={0};
     startup[0]=sizeof(startup);
     if (!API(13,int,const Wide *,Wide *,void *,void *,int,Dword,void *,const Wide *,void *,void *)(

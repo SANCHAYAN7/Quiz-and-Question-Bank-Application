@@ -274,6 +274,20 @@ header nav button:last-child:not([aria-current=true]){border-color:transparent}
 .backend-console-link small{font-weight:400}
 #portal-notice{max-width:1100px;margin:16px auto 0;white-space:pre-wrap;overflow-wrap:anywhere}
 #portal-notice[hidden]{display:none}
+
+#exam-device-panel { position:fixed; right:16px; top:105px; z-index:12; width:190px; border:1px solid #8294c455; border-radius:16px; background:#111e39; color:#f4f7ff; padding:14px; box-shadow:0 8px 24px #08132736; }
+#exam-device-panel[hidden] { display:none; }
+#exam-device-panel h2 { font-size:1rem; margin:0 0 10px; color:inherit; }
+#exam-device-panel dl { margin:0 0 10px; }
+#exam-device-panel dl div { margin:8px 0; }
+#exam-device-panel dt { color:#bbc8e6; font-size:.77rem; }
+#exam-device-panel dd { margin:0; font-size:.91rem; overflow-wrap:anywhere; }
+#exam-device-panel label { display:block; margin:10px 0 4px; color:inherit; font-size:.78rem; }
+#exam-device-panel input { width:100%; margin:0 0 8px; padding:0; accent-color:#8fa9ff; }
+#exam-device-panel button { display:block; width:100%; min-height:35px; margin-top:5px; font-size:.78rem; padding:4px; }
+#exam-device-sound-message { font-size:.78rem; margin:6px 0 0; }
+@media(min-width:1000px){body:has(#exam-device-panel:not([hidden])) main { width:calc(100% - 224px); margin-left:0; }}
+@media(max-width:999px){#exam-device-panel { position:relative; inset:auto; width:auto; margin:12px 16px; }}
 </style>
 <header><div><div class="brand"><span class="quiznexa-logo" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" width="40" height="40" viewBox="0 0 40 40"><defs><linearGradient id="g" x2="1" y2="1" gradientUnits="objectBoundingBox"><stop stop-color="#526dff"/><stop offset="1" stop-color="#2839b5"/></linearGradient></defs><rect width="40" height="40" rx="11" fill="url(#g)"/><circle cx="18.5" cy="18.5" r="9" fill="none" stroke="white" stroke-width="3.5"/><path d="m22 22 8 8" stroke="#b8f5dd" stroke-width="3.5" stroke-linecap="round"/></svg></span>Quiznexa</div><nav aria-label="Workspace"></nav><div class="header-controls"><button type="button" id="theme-toggle" class="theme-toggle" aria-label="Dark mode" aria-pressed="false" title="Switch to dark mode"><span aria-hidden="true">☾</span></button><button type="button" id="header-account" class="header-account" hidden></button><button type="button" id="header-session" class="header-session" hidden></button></div></div></header><script>
 {
@@ -293,6 +307,19 @@ header nav button:last-child:not([aria-current=true]){border-color:transparent}
   syncThemeButton();
 }
 </script>
+<aside id="exam-device-panel" aria-label="Exam device controls" hidden>
+  <h2>Device status</h2>
+  <dl>
+    <div><dt>Battery</dt><dd id="exam-device-battery">Checking…</dd></div>
+    <div><dt>Network</dt><dd id="exam-device-network">Checking…</dd></div>
+    <div><dt>Microphone</dt><dd id="exam-device-mic">Available during the exam check</dd></div>
+  </dl>
+  <button id="exam-device-recheck" type="button">Check connection</button>
+  <label for="exam-device-level">Test sound volume</label>
+  <input id="exam-device-level" type="range" min="0" max="100" value="35">
+  <button id="exam-device-sound" type="button">Play test sound</button>
+  <p id="exam-device-sound-message" role="status"></p>
+</aside>
 <aside id="portal-notice" class="student-management-section" role="status" hidden></aside><main id="main"></main><footer class="actions" style="text-align:center;padding:0 16px 24px"><a id="portal-support-email" hidden>Contact support</a></footer><dialog id="editor"></dialog>
 <svg id="student-watermark" aria-hidden="true" focusable="false" hidden>
   <defs>
@@ -4978,6 +5005,107 @@ const quizRoutes = new Map([["Overview","overview"],["Platform Admin","platform-
 const teacherRoutes = new Set(['Question bank','Results','Student Management','College setup','Student accounts','Exam performance','Student requests','Notifications','Live exam monitoring','Teacher Profile','Import CSV']);
 const studentRoutes = new Set(['My profile','System check']);
 let requestedAfterSignIn;
+const kioskStudent = portalRole === 'student' && new URLSearchParams(location.search).get('kiosk') === '1';
+let kioskHistoryArmed = false;
+let kioskStatusTimer;
+let kioskBattery;
+let kioskBatteryRequested = false;
+let kioskAudioPending = false;
+
+function kioskSession() {
+  return kioskStudent && Boolean(authToken) && !teacher && !platformAdmin;
+}
+
+function refreshKioskDeviceStatus() {
+  const set = (id, value) => {
+    const field = document.getElementById(id);
+    if (field.textContent !== value) field.textContent = value;
+  };
+  set('exam-device-network', navigator.onLine ? 'Online' : 'Offline');
+  set('exam-device-battery', kioskBattery
+    ? Math.round(kioskBattery.level * 100) + '%'+ (kioskBattery.charging ? ' · charging' : '')
+    : kioskBatteryRequested ? 'Reading unavailable' : 'Checking…');
+  const mic = examCamera?.micStream?.getAudioTracks().some(track => track.readyState === 'live');
+  const check = document.querySelector('[data-scan-mic-status]');
+  set('exam-device-mic', mic ? 'In use by the exam' : check?.textContent?.trim() || 'Available during the exam check');
+}
+
+function syncKioskSession() {
+  if (!kioskStudent) return;
+  const active = kioskSession();
+  document.getElementById('exam-device-panel').hidden = !active;
+  if (!active) {
+    clearInterval(kioskStatusTimer);
+    kioskStatusTimer = undefined;
+    kioskHistoryArmed = false;
+    return;
+  }
+  if (!kioskHistoryArmed) {
+    history.pushState(null,'',location.href);
+    kioskHistoryArmed = true;
+  }
+  if (kioskStatusTimer !== undefined) return;
+  refreshKioskDeviceStatus();
+  kioskStatusTimer = setInterval(refreshKioskDeviceStatus, 1500);
+  if (kioskBatteryRequested) return;
+  kioskBatteryRequested = true;
+  if (typeof navigator.getBattery === 'function') {
+    void navigator.getBattery().then(battery => {
+      kioskBattery = battery;
+      refreshKioskDeviceStatus();
+    }).catch(refreshKioskDeviceStatus);
+  } else refreshKioskDeviceStatus();
+}
+
+if (kioskStudent) {
+  const status = document.getElementById('exam-device-sound-message');
+  document.getElementById('exam-device-recheck').onclick = async () => {
+    const button = document.getElementById('exam-device-recheck');
+    button.disabled = true;
+    status.textContent = 'Checking Quiznexa connection…';
+    try {
+      const response = await fetch(location.pathname, {method:'HEAD', cache:'no-store', signal:AbortSignal.timeout(5000)});
+      status.textContent = response.ok ? 'Quiznexa is reachable.' : 'Quiznexa could not confirm a connection.';
+    } catch {
+      status.textContent = 'Quiznexa could not confirm a connection.';
+    } finally {
+      button.disabled = false;
+      refreshKioskDeviceStatus();
+    }
+  };
+  document.getElementById('exam-device-sound').onclick = async () => {
+    if (kioskAudioPending) return;
+    kioskAudioPending = true;
+    let audio;
+    try {
+      audio = new (window.AudioContext || window.webkitAudioContext)();
+      await audio.resume();
+      const tone = audio.createOscillator(), gain = audio.createGain();
+      const volume = Number(document.getElementById('exam-device-level').value) / 100;
+      gain.gain.setValueAtTime(volume * .12, audio.currentTime);
+      gain.gain.linearRampToValueAtTime(0, audio.currentTime + .3);
+      tone.connect(gain).connect(audio.destination);
+      await new Promise(resolve => {
+        tone.onended = resolve;
+        tone.start();
+        tone.stop(audio.currentTime + .3);
+      });
+      status.textContent = 'Sound test complete.';
+    } catch {
+      status.textContent = 'Sound test unavailable.';
+    } finally {
+      if (audio) await audio.close().catch(() => {});
+      kioskAudioPending = false;
+    }
+  };
+  window.addEventListener('keydown', event => {
+    if (!kioskSession()) return;
+    const key = event.key.toLowerCase();
+    if (key === 'browserback' || key === 'browserforward' ||
+        event.altKey && ['arrowleft','arrowright'].includes(key)) event.preventDefault();
+  }, true);
+}
+
 
 function readQuizPath() {
   const slug = location.hash.replace(/^#\/?/,'').replace(/\/$/,'');
@@ -4988,7 +5116,7 @@ function readQuizPath() {
 function writeQuizPath(next, replace) {
   const path = quizRoutes.get(next);
   const hash = path ? '#/'+path : '';
-  if (location.hash !== hash) history[replace ? 'replaceState' : 'pushState'](null,'',location.pathname+location.search+hash);
+  if (location.hash !== hash) history[replace || kioskSession() ? 'replaceState' : 'pushState'](null,'',location.pathname+location.search+hash);
 }
 
 function route(next, replace = false) {
@@ -5042,7 +5170,13 @@ function route(next, replace = false) {
   render();
 }
 
-function followQuizHistory() {
+function followQuizHistory(event) {
+  if (kioskSession()) {
+    if (event.type === 'popstate') {
+      history.pushState(null,'',location.pathname+location.search+'#/'+quizRoutes.get(page));
+    } else writeQuizPath(page,true);
+    return;
+  }
   const next = readQuizPath();
   if (next !== page) route(next,true);
   else writeQuizPath(page,true);
@@ -5116,7 +5250,7 @@ function syncHeaderAccount() {
   }).catch(() => {});
 }
 
-function render(){const sessionButton=document.getElementById('header-session');sessionButton.hidden=!hosted;sessionButton.textContent=authToken?'Sign out':'Sign in';sessionButton.onclick=authToken?signOut:()=>route('Sign in');
+function render(){syncKioskSession();const sessionButton=document.getElementById('header-session');sessionButton.hidden=!hosted;sessionButton.textContent=authToken?'Sign out':'Sign in';sessionButton.onclick=authToken?signOut:()=>route('Sign in');
 if (platformAdmin && authToken) {
   nav.replaceChildren();
   accountButton.hidden = true;
