@@ -270,6 +270,8 @@ header nav button:last-child:not([aria-current=true]){border-color:transparent}
 .login-password-field input[type="password"]~button .password-eye-slash{display:none}
 [data-college-tab][aria-pressed="true"]{background:var(--accent-soft);border-color:var(--accent);color:var(--accent-deep)}
 [data-college-section][hidden]{display:none}
+.backend-console-link{display:grid;align-content:start;gap:5px;overflow-wrap:anywhere}
+.backend-console-link small{font-weight:400}
 </style>
 <header><div><div class="brand"><span class="quiznexa-logo" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" width="40" height="40" viewBox="0 0 40 40"><defs><linearGradient id="g" x2="1" y2="1" gradientUnits="objectBoundingBox"><stop stop-color="#526dff"/><stop offset="1" stop-color="#2839b5"/></linearGradient></defs><rect width="40" height="40" rx="11" fill="url(#g)"/><circle cx="18.5" cy="18.5" r="9" fill="none" stroke="white" stroke-width="3.5"/><path d="m22 22 8 8" stroke="#b8f5dd" stroke-width="3.5" stroke-linecap="round"/></svg></span>Quiznexa</div><nav aria-label="Workspace"></nav><div class="header-controls"><button type="button" id="theme-toggle" class="theme-toggle" aria-label="Dark mode" aria-pressed="false" title="Switch to dark mode"><span aria-hidden="true">☾</span></button><button type="button" id="header-account" class="header-account" hidden></button><button type="button" id="header-session" class="header-session" hidden></button></div></div></header><script>
 {
@@ -3334,8 +3336,47 @@ function collegeLogo(collegeName) {
     : '';
 }
 
+async function platformBackendView() {
+  const supabaseDashboard='https://supabase.com/dashboard/project/mvaslgwhipwlonmpntuv';
+  const vercelDashboard='https://vercel.com/sanchayan7s-projects/quiznexa';
+  const groups=[
+    {title:'Supabase',links:[
+      ['Database tables','Manage tables and records',supabaseDashboard+'/editor'],
+      ['SQL Editor','Run database queries and migrations',supabaseDashboard+'/sql'],
+      ['Authentication','Manage accounts, login providers, MFA and recovery',supabaseDashboard+'/auth/users'],
+      ['Access policies','Review table access and row-level policies',supabaseDashboard+'/database/policies'],
+      ['Storage','Manage buckets and stored files',supabaseDashboard+'/storage/files'],
+      ['Edge Functions','Manage deployed server functions and invocations',supabaseDashboard+'/functions'],
+      ['Logs','Inspect Auth, database and function errors',supabaseDashboard+'/logs'],
+      ['Project settings','Manage project configuration and API keys',supabaseDashboard+'/settings/general'],
+    ]},
+    {title:'Hosting and source code',links:[
+      ['Vercel deployments','Inspect deployments and rollbacks',vercelDashboard+'/deployments'],
+      ['Vercel configuration','Manage domains and environment variables',vercelDashboard+'/settings'],
+      ['GitHub repository','Manage source code, pull requests and change history','https://github.com/SANCHAYAN7/Quiz-and-Question-Bank-Application'],
+      ['Cloudflare dashboard','Manage the login CAPTCHA widget','https://dash.cloudflare.com/'],
+    ]},
+  ];
+  main.innerHTML=`<section class="card"><h1>Backend Console</h1>
+    <p>Open the service dashboards in a new tab. Sign in to each service with your authorized account.</p>
+    <p class="actions" data-backend-status role="status">Checking Supabase access…</p>
+    ${groups.map(group=>`<section class="actions"><h2>${esc(group.title)}</h2><div class="student-blocks">
+      ${group.links.map(([title,description,url])=>`<a class="button student-management-section backend-console-link" href="${esc(url)}" target="_blank" rel="noopener noreferrer">
+        <strong>${esc(title)}</strong><small>${esc(description)}</small></a>`).join('')}
+    </div></section>`).join('')}</section>`;
+  const status=main.querySelector('[data-backend-status]');
+  try {
+    const data=await supabase('/rest/v1/rpc/quiz_platform_manage',{
+      method:'POST',body:JSON.stringify({p_action:'list',p_data:{}}),
+    });
+    if(status.isConnected)status.textContent='Supabase connected · '+data.colleges.length+' colleges · '+new Set(data.teachers.filter(t=>t.active).map(t=>t.user_id)).size+' active teachers';
+  } catch(error){
+    if(status.isConnected)status.textContent='Could not verify the Supabase connection. '+error.message;
+  }
+}
+
 async function platformAdminView() {
-  main.innerHTML = `<section class="card"><h1>Platform Admin</h1>
+  main.innerHTML = `<section class="card"><div class="row spread"><h1>Platform Admin</h1><button type="button" class="primary" data-open-backend>Backend Console</button></div>
     <details class="student-management-section actions" data-link-phone><summary><strong>Link a phone for SMS sign-in</strong></summary>${phoneOtpForms({link:true})}</details>
     <form data-create-college class="student-management-section actions"><h2>Add college</h2>
       <label>College name <input name="name" maxlength="160" required></label>
@@ -3350,6 +3391,7 @@ async function platformAdminView() {
       <button class="primary actions">Assign teacher</button><p role="status"></p></form>
     <label class="actions">Find a college or teacher <input type="search" data-platform-search placeholder="College name or Teacher email"></label><p data-platform-count class="muted" aria-live="polite"></p><section class="student-management-section actions" data-college-setup-status></section><div class="actions" data-platform-list aria-live="polite"></div><section data-platform-roster class="actions"></section></section>`;
   const panel=main.firstElementChild;
+  panel.querySelector('[data-open-backend]').onclick=()=>route('Backend Console');
   const list=panel.querySelector('[data-platform-list]');
   const assign=panel.querySelector('[data-assign-teacher]');
   const rosterPanel=panel.querySelector('[data-platform-roster]');
@@ -4805,7 +4847,7 @@ function showExamSubmission(attempt, afterSubmit) {
   void send();
 }
 
-const quizRoutes = new Map([["Overview","overview"],["Platform Admin","platform-admin"],["College Students","college-students"],["Question bank","question-bank"],["Results","results"],["Student Management","students"],["College setup","students/college-setup"],["Student accounts","students/accounts"],["Exam performance","students/performance"],["Student requests","students/requests"],["Notifications","notifications"],["Live exam monitoring","live-monitoring"],["Scheduled exams","scheduled-exams"],["Teacher Profile","teacher/profile"],["My profile","my-profile"],["Sign in","sign-in"],["Password reset","password-reset"],["Import CSV","question-bank/import"],["Setup","exam/setup"],["System check","system-check"]]);
+const quizRoutes = new Map([["Overview","overview"],["Platform Admin","platform-admin"],["Backend Console","platform-admin/backend"],["College Students","college-students"],["Question bank","question-bank"],["Results","results"],["Student Management","students"],["College setup","students/college-setup"],["Student accounts","students/accounts"],["Exam performance","students/performance"],["Student requests","students/requests"],["Notifications","notifications"],["Live exam monitoring","live-monitoring"],["Scheduled exams","scheduled-exams"],["Teacher Profile","teacher/profile"],["My profile","my-profile"],["Sign in","sign-in"],["Password reset","password-reset"],["Import CSV","question-bank/import"],["Setup","exam/setup"],["System check","system-check"]]);
 const teacherRoutes = new Set(['Question bank','Results','Student Management','College setup','Student accounts','Exam performance','Student requests','Notifications','Live exam monitoring','Teacher Profile','Import CSV']);
 const studentRoutes = new Set(['My profile','System check']);
 let requestedAfterSignIn;
@@ -4843,8 +4885,8 @@ function route(next, replace = false) {
     next = 'Sign in';
     replace = true;
   }
-  if (platformAdmin && authToken) next = 'Platform Admin';
-  else if (next === 'Platform Admin') next = authToken ? 'Overview' : 'Sign in';
+  if (platformAdmin && authToken && next !== 'Backend Console') next = 'Platform Admin';
+  if (!platformAdmin && ['Platform Admin','Backend Console'].includes(next)) next = authToken ? 'Overview' : 'Sign in';
   if (collegeTeacher && authToken && !['Scheduled exams','College Students'].includes(next)) next = 'Scheduled exams';
   if (hosted) {
     const protectedPage = teacherRoutes.has(next) || studentRoutes.has(next) || ['Scheduled exams','Setup'].includes(next);
@@ -4951,14 +4993,22 @@ function render(){const sessionButton=document.getElementById('header-session');
 if (platformAdmin && authToken) {
   nav.replaceChildren();
   accountButton.hidden = true;
-  page = 'Platform Admin';
+  if (page!=='Backend Console') page='Platform Admin';
   writeQuizPath(page,true);
   if (!teacherFactor) {
     main.innerHTML='<section class="card narrow"><h1>Set up admin verification</h1><p>Connect your authenticator app to continue.</p><div data-admin-mfa></div></section>';
     return teacherMfaEnroll(main.querySelector('[data-admin-mfa]'));
   }
   if (tokenAal(authToken)!=='aal2') return teacherMfaChallengeView();
-  return platformAdminView();
+  for (const destination of ['Platform Admin','Backend Console']) {
+    const button=document.createElement('button');
+    button.type='button';
+    button.textContent=destination;
+    button.setAttribute('aria-current',String(destination===page));
+    button.onclick=()=>route(destination);
+    nav.append(button);
+  }
+  return page==='Backend Console'?platformBackendView():platformAdminView();
 }
 if (studentNeedsSystemCheck()) {
   nav.replaceChildren();
