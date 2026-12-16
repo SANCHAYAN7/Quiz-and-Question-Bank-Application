@@ -3085,6 +3085,65 @@ async function collegeSetupView() {
   try {await refresh();} catch(error) {list.textContent=error.message;}
 }
 
+const studentWorkbookColumns = ['Quiznexa login ID','Full name','Class roll','University roll'];
+let studentWorkbookLibrary;
+function loadStudentWorkbookLibrary() {
+  if (window.XLSX?.read) return Promise.resolve(window.XLSX);
+  studentWorkbookLibrary ??= new Promise((resolve,reject)=>{
+    const script=document.createElement('script');
+    script.src='https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js';
+    script.integrity='sha384-EnyY0/GSHQGSxSgMwaIPzSESbqoOLSexfnSMN2AP+39Ckmn92stwABZynq1JyzdT';
+    script.crossOrigin='anonymous';
+    script.onload=()=>window.XLSX?.read?resolve(window.XLSX):reject(Error('Excel tools could not load.'));
+    script.onerror=()=>{script.remove();reject(Error('Excel tools could not load. Try again.'));};
+    document.head.append(script);
+  }).catch(error=>{studentWorkbookLibrary=null;throw error;});
+  return studentWorkbookLibrary;
+}
+
+function parseStudentWorkbook(xlsx,buffer) {
+  const workbook=xlsx.read(buffer,{type:'array',sheetRows:102,cellFormula:true});
+  const sheet=workbook.Sheets.Students;
+  if (!sheet?.['!ref']) throw Error('Use the Students tab in the downloaded template.');
+  const original=xlsx.utils.decode_range(sheet['!fullref']||sheet['!ref']);
+  if(original.e.r>100||original.e.c>3)throw Error('Use only the four template columns and up to 100 student rows.');
+  const rows=xlsx.utils.sheet_to_json(sheet,{header:1,raw:false,defval:'',blankrows:true,range:0});
+  if(studentWorkbookColumns.some((name,i)=>String(rows[0]?.[i]??'').trim()!==name)) {
+    throw Error('Keep the Students sheet headers exactly as shown in the template.');
+  }
+  const seen=new Set(),students=[],errors=[];
+  for(const [index,values] of rows.slice(1).entries()){
+    const [id,name,roll,universityRoll]=values.slice(0,4).map(value=>String(value??'').trim());
+    if(!id&&!name&&!roll&&!universityRoll)continue;
+    const row=index+2,email=id.toLowerCase();
+    if([0,1,2,3].some(col=>sheet[xlsx.utils.encode_cell({r:row-1,c:col})]?.f!==undefined)){
+      errors.push('Row '+row+': replace formulas with plain values.');
+      continue;
+    }
+    if(!/^[a-z]+\d+@quiznexa\.ai$/.test(email)||email.length>120||!name||name.length>120||!roll||roll.length>40||universityRoll.length>50){
+      errors.push('Row '+row+': check the Quiznexa login ID, full name and class roll.');
+      continue;
+    }
+    if(seen.has(email)){
+      errors.push('Row '+row+': duplicate login ID '+email+'.');
+      continue;
+    }
+    seen.add(email);
+    students.push({row,email,name,roll,university_roll:universityRoll});
+  }
+  if(errors.length)throw Error(errors.join('\n'));
+  if(!students.length)throw Error('Add at least one student row to the Students tab.');
+  return students;
+}
+
+function writeStudentWorkbook(xlsx,rows,fileName) {
+  const sheet=xlsx.utils.aoa_to_sheet(rows);
+  sheet['!cols']=[{wch:34},{wch:36},{wch:19},{wch:24}];
+  const workbook=xlsx.utils.book_new();
+  xlsx.utils.book_append_sheet(workbook,sheet,'Students');
+  xlsx.writeFile(workbook,fileName,{compression:true});
+}
+
 function collegeStudentProvisioningView() {
   main.innerHTML=`<section class="card"><h1>College Students</h1>${collegeLogo(teacherColleges.find(c=>c.college_name==='Bengal Institute of Technology')?.college_name)}
     <form class="student-management-section actions"><h2>Create student account</h2>
@@ -3095,12 +3154,112 @@ function collegeStudentProvisioningView() {
       <label>University roll <input name="university_roll" maxlength="50"></label>
       <button class="primary actions">Create student</button><p role="status"></p>
       <p data-credentials hidden></p>
+    </form>
+    <form class="student-management-section actions" data-bulk-students>
+      <h2>Import students from Excel</h2>
+      <p>Use the college selected above. Enter up to 100 students. Keep roll numbers as text to preserve leading zeros.</p>
+      <button type="button" data-student-template>Download Excel template</button>
+      <label>Completed Excel template <input name="workbook" type="file" accept=".xlsx" required></label>
+      <button class="primary actions" type="submit">Validate workbook</button>
+      <button type="button" data-import-students hidden>Confirm and create accounts</button>
+      <button type="button" data-download-passwords hidden>Download new logins</button>
+      <p role="status" style="white-space:pre-wrap"></p>
     </form><section class="actions"><h2>College roster</h2><label>Find a student <input type="search" data-teacher-search placeholder="Name, email or university roll"></label><p data-teacher-count class="muted" aria-live="polite"></p><div data-teacher-roster aria-live="polite"></div></section></section>`;
   const section=main.firstElementChild,form=section.querySelector('form');
   const status=form.querySelector('[role="status"]'),credentials=form.querySelector('[data-credentials]');
   const roster=section.querySelector('[data-teacher-roster]');
   const college=form.elements.college_id;
+  const bulk=section.querySelector('[data-bulk-students]');
+  const workbookInput=bulk.elements.workbook;
+  const bulkStatus=bulk.querySelector('[role="status"]');
+  const validate=bulk.querySelector('[type="submit"]');
+  const confirmImport=bulk.querySelector('[data-import-students]');
+  const downloadPasswords=bulk.querySelector('[data-download-passwords]');
+  let checked=null;
+  let createdLogins=[];
+  let importing=false;
   let rosterRequest=0;
+  function clearBulkSelection(){
+    checked=null;
+    confirmImport.hidden=true;
+    bulkStatus.textContent='';
+  }
+  workbookInput.onchange=clearBulkSelection;
+  bulk.querySelector('[data-student-template]').onclick=async()=>{
+    try {
+      const xlsx=await loadStudentWorkbookLibrary();
+      const sheet=xlsx.utils.aoa_to_sheet([studentWorkbookColumns]);
+      sheet['!cols']=[{wch:34},{wch:36},{wch:19},{wch:24}];
+      for(let row=1;row<=100;row++){
+        for(let col=0;col<4;col++)sheet[xlsx.utils.encode_cell({r:row,c:col})]={t:'s',v:'',z:'@'};
+      }
+      sheet['!ref']='A1:D101';
+      const workbook=xlsx.utils.book_new();
+      xlsx.utils.book_append_sheet(workbook,sheet,'Students');
+      xlsx.writeFile(workbook,'quiznexa-student-template.xlsx',{compression:true});
+    } catch(error){bulkStatus.textContent=error.message;}
+  };
+  bulk.onsubmit=async event=>{
+    event.preventDefault();
+    clearBulkSelection();
+    const file=workbookInput.files[0],collegeId=college.value;
+    if(!file||!collegeId||!/\.xlsx$/i.test(file.name)||file.size>512*1024){
+      bulkStatus.textContent='Select a college and a .xlsx file up to 512 KB.';
+      return;
+    }
+    validate.disabled=true;
+    try{
+      const xlsx=await loadStudentWorkbookLibrary();
+      const rows=parseStudentWorkbook(xlsx,await file.arrayBuffer());
+      if(workbookInput.files[0]!==file||college.value!==collegeId||!bulk.isConnected)return;
+      checked={collegeId,rows};
+      bulkStatus.textContent=rows.length+' valid student rows for '+college.selectedOptions[0].textContent+'. Confirm to create the accounts.';
+      confirmImport.hidden=false;
+    } catch(error){bulkStatus.textContent=error.message;}
+    finally{validate.disabled=false;}
+  };
+  confirmImport.onclick=async()=>{
+    if(importing||!checked||checked.collegeId!==college.value)return;
+    const batch=checked;
+    clearBulkSelection();
+    importing=true;
+    const controls=[college,workbookInput,validate,downloadPasswords,form.querySelector('[type="submit"]')];
+    controls.forEach(control=>control.disabled=true);
+    const failed=[];
+    let created=0;
+    const warn=event=>event.preventDefault();
+    window.addEventListener('beforeunload',warn);
+    try {
+      for(const {row,...student} of batch.rows){
+        if(!bulk.isConnected)break;
+        bulkStatus.textContent='Creating student '+(created+failed.length+1)+' of '+batch.rows.length+'…';
+        try{
+          const result=await supabase('/functions/v1/quiz-create-college-student',{
+            method:'POST',readBody:true,body:JSON.stringify({...student,college_id:batch.collegeId}),
+          });
+          if(!result?.email||!result.temporary_password)throw Error('The server did not confirm the account. Check the roster before retrying.');
+          created++;
+          createdLogins.push([result.email,result.temporary_password]);
+        }catch(error){failed.push('Row '+row+' ('+student.email+'): '+error.message);}
+      }
+      bulkStatus.textContent=[created+' created · '+failed.length+' failed',...failed].join('\n');
+      downloadPasswords.hidden=!createdLogins.length;
+      workbookInput.value='';
+      void refreshRoster();
+    } finally {
+      importing=false;
+      window.removeEventListener('beforeunload',warn);
+      controls.forEach(control=>control.disabled=false);
+    }
+  };
+  downloadPasswords.onclick=async()=>{
+    try {
+      const xlsx=await loadStudentWorkbookLibrary();
+      writeStudentWorkbook(xlsx,[['Quiznexa login ID','Initial password'],...createdLogins],'quiznexa-new-student-logins.xlsx');
+      createdLogins=[];
+      downloadPasswords.hidden=true;
+    } catch(error){bulkStatus.textContent=error.message;}
+  };
   let students=null;
   const rosterSearch=section.querySelector('[data-teacher-search]');
   const studentCount=section.querySelector('[data-teacher-count]');
@@ -3141,7 +3300,7 @@ function collegeStudentProvisioningView() {
     } catch(error){status.textContent=error.message;}
     finally {button.disabled=false;}
   };
-  college.onchange=()=>{credentials.hidden=true;credentials.textContent='';students=null;roster.textContent='Loading students…';studentCount.textContent='';void refreshRoster();};
+  college.onchange=()=>{clearBulkSelection();credentials.hidden=true;credentials.textContent='';students=null;roster.textContent='Loading students…';studentCount.textContent='';void refreshRoster();};
   form.onsubmit=async event=>{
     event.preventDefault();
     const button=form.querySelector('button');
