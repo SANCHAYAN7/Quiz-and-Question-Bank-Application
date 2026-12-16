@@ -3498,8 +3498,9 @@ async function platformAdminView() {
           <section data-admin-student-detail aria-live="polite"></section></article>
         <article class="item"><h3>Teacher accounts</h3>${data.teachers.length?data.teachers.map(t=>`<p><strong>${esc(t.email)}</strong> · ${t.active?'Active':'Suspended'} · ${t.email_verified?'Verified':'Awaiting email verification'}<br>Created ${esc(date(t.created_at))} · Last sign-in ${esc(date(t.last_sign_in_at))}</p>`).join(''):'<p>No teachers assigned.</p>'}</article>
         <article class="item"><h3>Scheduled exams</h3>${data.exams.length?data.exams.map(e=>`<p><strong>${esc(e.title)}</strong> · ${esc(date(e.opens_at))} – ${esc(date(e.closes_at))}${e.cancelled_at?' · Cancelled':''}
-          <button type="button" data-college-exam="${esc(e.id)}">View marks</button></p>`).join(''):'<p>No college exams scheduled.</p>'}</article>
-        <section data-admin-exam-results aria-live="polite"></section>
+          <button type="button" data-college-exam="${esc(e.id)}">View marks</button>
+          ${!e.cancelled_at&&Date.parse(e.closes_at)>Date.now()?`<button type="button" data-admin-reschedule="${esc(e.id)}">Reschedule</button>`:''}</p>`).join(''):'<p>No college exams scheduled.</p>'}</article>
+        <section data-admin-exam-edit class="actions"></section><section data-admin-exam-results aria-live="polite"></section>
         <article class="item"><h3>Recent college activity</h3>${data.activity.length?data.activity.map(a=>`<p>${esc(date(a.recorded_at))} · ${esc(a.event.replaceAll('-',' '))} · ${esc(a.actor_email||'Account unavailable')}${a.subject_email?' → '+esc(a.subject_email):''}</p>`).join(''):'<p>No activity recorded.</p>'}</article>`;
       function saveProfile(form,action,uid=null) {
         form.onsubmit=async event=>{
@@ -3535,6 +3536,10 @@ async function platformAdminView() {
       studentSearch.oninput=renderStudents;
       renderStudents();
       const results=view.querySelector('[data-admin-exam-results]');
+      const editor=view.querySelector('[data-admin-exam-edit]');
+      const applyExamEdit=(p_action,p_exam_id,p_data)=>supabase('/rest/v1/rpc/quiz_platform_exam_edit',{
+        method:'POST',body:JSON.stringify({p_action,p_college_id:college,p_exam_id,p_data}),
+      });
       let currentRequest=0;
       view.onclick=async event=>{
         const student=event.target.closest('[data-admin-student]');
@@ -3545,9 +3550,82 @@ async function platformAdminView() {
             const p=await directory('student-details',student.dataset.adminStudent);
             if(!view.isConnected||request!==studentRequest)return;
             const info={uid:p.uid,email:p.email,...p.roster,...p.profile};
+            const editable={full_name:'Full name',class_roll:'Class roll',makaut_roll:'University roll',college_email:'College email',
+              department:'Department',semester:'Semester',section:'Section',address:'Address',student_phone:'Student phone',
+              father_name:'Father’s name',father_phone:'Father’s phone',guardian_name:'Guardian name',guardian_phone:'Guardian phone'};
             studentDetail.innerHTML=`<h3>${esc(p.roster?.full_name??p.email)}</h3><dl class="profile-details">
-              ${Object.entries(info).map(([field,value])=>`<div><dt>${esc(field.replaceAll('_',' '))}</dt><dd>${esc(value??'')}</dd></div>`).join('')}</dl>`;
+              ${Object.entries(info).map(([field,value])=>`<div><dt>${esc(field.replaceAll('_',' '))}</dt><dd>${esc(value??'')}</dd></div>`).join('')}</dl>
+              ${p.roster?`<details class="item"><summary>Edit student profile</summary><form>
+                <div class="profile-form-fields">${fields(editable,info)}
+                <label>Date of birth <input type="date" name="date_of_birth" value="${esc(info.date_of_birth??'')}"></label></div>
+                <button class="primary">Save student profile</button><p role="status"></p></form></details>`:''}`;
+            const edit=studentDetail.querySelector('form');
+            if(edit){
+              edit.elements.full_name.required=true;
+              edit.elements.class_roll.required=true;
+              edit.elements.full_name.maxLength=120;
+              edit.elements.class_roll.maxLength=40;
+              edit.elements.makaut_roll.maxLength=50;
+              edit.elements.college_email.type='email';
+              edit.elements.college_email.maxLength=254;
+              edit.onsubmit=async event=>{
+                event.preventDefault();
+                const submit=edit.querySelector('button'),status=edit.querySelector('[role="status"]');
+                const values=Object.fromEntries(new FormData(edit));
+                const changed=Object.fromEntries(Object.entries(values).filter(([field,value])=>value.trim()!==String(info[field]??'').trim()));
+                if(!Object.keys(changed).length){status.textContent='No changes to save.';return;}
+                submit.disabled=true;
+                try {
+                  await supabase('/rest/v1/rpc/quiz_platform_edit_student',{
+                    method:'POST',body:JSON.stringify({p_college_id:college,p_user_id:p.uid,p_data:changed}),
+                  });
+                  const row=records.students.find(item=>item.uid===p.uid);
+                  if(row&&changed.full_name)row.full_name=changed.full_name.trim();
+                  if(!edit.isConnected)return;
+                  renderStudents();
+                  studentDetail.querySelector('h3').textContent=values.full_name.trim();
+                  const details=studentDetail.querySelector('dl');
+                  Object.assign(info,changed);
+                  details.innerHTML=Object.entries(info).map(([field,value])=>`<div><dt>${esc(field.replaceAll('_',' '))}</dt><dd>${esc(value??'')}</dd></div>`).join('');
+                  status.textContent='Student profile saved.';
+                }catch(error){status.textContent=error.message;}
+                finally{submit.disabled=false;}
+              };
+            }
           } catch(error){if(request===studentRequest)studentDetail.textContent=error.message;}
+          return;
+        }
+        const reschedule=event.target.closest('[data-admin-reschedule]');
+        if(reschedule){
+          const e=data.exams.find(item=>item.id===reschedule.dataset.adminReschedule);
+          if(!e)return;
+          const ist=value=>new Date(Date.parse(value)+330*60000).toISOString().slice(0,16);
+          editor.innerHTML=`<form class="student-management-section"><h3>Reschedule exam</h3>
+            <label>Exam title <input name="title" value="${esc(e.title)}" required maxlength="120"></label>
+            <label>Opens (IST) <input type="datetime-local" name="opens" value="${ist(e.opens_at)}" required></label>
+            <label>Closes (IST) <input type="datetime-local" name="closes" value="${ist(e.closes_at)}" required></label>
+            <button class="primary">Save schedule</button><p role="status"></p></form>`;
+          const form=editor.querySelector('form');
+          form.onsubmit=async event=>{
+            event.preventDefault();
+            const button=form.querySelector('button'),status=form.querySelector('[role="status"]');
+            const values=new FormData(form);
+            button.disabled=true;
+            try{
+              const changes={title:values.get('title').trim(),
+                opens_at:new Date(values.get('opens')+'+05:30').toISOString(),
+                closes_at:new Date(values.get('closes')+'+05:30').toISOString()};
+              await applyExamEdit('reschedule',e.id,changes);
+              Object.assign(e,changes);
+              if(!form.isConnected)return;
+              const description=reschedule.parentElement;
+              description.firstElementChild.textContent=e.title;
+              description.childNodes[1].textContent=' · '+date(e.opens_at)+' – '+date(e.closes_at)+' ';
+              status.textContent='Schedule saved.';
+            }catch(error){status.textContent=error.message;}
+            finally{button.disabled=false;}
+          };
+          editor.scrollIntoView({block:'nearest'});
           return;
         }
         const button=event.target.closest('[data-college-exam]');
@@ -3559,7 +3637,28 @@ async function platformAdminView() {
         try{
           const {results:rows}=await overview(exam.id);
           if(!view.isConnected||request!==currentRequest)return;
-          results.innerHTML=`<h3>${esc(exam.title)} marks</h3>${rows.length?rows.map(row=>`<p>${esc(row.full_name||row.student_id)} · ${row.status==='graded'?esc(row.score)+' / '+esc(row.maximum):row.status==='draft'?'Draft awaiting review':'Grading pending'} · ${esc(date(row.submitted_at))}</p>`).join(''):'<p>No results to show yet.</p>'}`;
+          const canCorrect=!exam.cancelled_at&&Date.parse(exam.closes_at)<=Date.now();
+          results.innerHTML=`<h3>${esc(exam.title)} marks</h3>${rows.length?rows.map(row=>`<div class="item">
+            <p>${esc(row.full_name||row.student_id)} · ${row.status==='graded'?esc(row.score)+' / '+esc(row.maximum):row.status==='draft'?'Draft awaiting review':'Grading pending'} · ${esc(date(row.submitted_at))}</p>
+            ${canCorrect&&row.status==='graded'? `<details><summary>Correct final score</summary><form data-correct-attempt="${esc(row.attempt_id)}">
+              <label>Final score <input type="number" name="score" min="0" max="${esc(row.maximum)}" step="1" value="${esc(row.score)}" required></label>
+              <label>Reason <input name="reason" maxlength="500" required></label><button class="primary">Save correction</button><p role="status"></p>
+            </form></details>`:''}</div>`).join(''):'<p>No results to show yet.</p>'}`;
+          for(const form of results.querySelectorAll('[data-correct-attempt]')){
+            form.onsubmit=async event=>{
+              event.preventDefault();
+              const values=new FormData(form),save=form.querySelector('button'),notice=form.querySelector('[role="status"]');
+              save.disabled=true;
+              try{
+                const update=await applyExamEdit('correct-score',exam.id,{
+                  attempt_id:form.dataset.correctAttempt,score:values.get('score'),reason:values.get('reason').trim(),
+                });
+                if(update.saved===false){notice.textContent='The score is unchanged.';return;}
+                if(form.isConnected)button.click();
+              }catch(error){notice.textContent=error.message;}
+              finally{save.disabled=false;}
+            };
+          }
         }catch(error){if(request===currentRequest)results.textContent=error.message;}
       };
     }catch(error){if(view.isConnected)view.querySelector('[role="status"]').textContent=error.message;}
