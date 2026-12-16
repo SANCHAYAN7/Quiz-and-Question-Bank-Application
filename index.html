@@ -272,6 +272,8 @@ header nav button:last-child:not([aria-current=true]){border-color:transparent}
 [data-college-section][hidden]{display:none}
 .backend-console-link{display:grid;align-content:start;gap:5px;overflow-wrap:anywhere}
 .backend-console-link small{font-weight:400}
+#portal-notice{max-width:1100px;margin:16px auto 0;white-space:pre-wrap;overflow-wrap:anywhere}
+#portal-notice[hidden]{display:none}
 </style>
 <header><div><div class="brand"><span class="quiznexa-logo" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" width="40" height="40" viewBox="0 0 40 40"><defs><linearGradient id="g" x2="1" y2="1" gradientUnits="objectBoundingBox"><stop stop-color="#526dff"/><stop offset="1" stop-color="#2839b5"/></linearGradient></defs><rect width="40" height="40" rx="11" fill="url(#g)"/><circle cx="18.5" cy="18.5" r="9" fill="none" stroke="white" stroke-width="3.5"/><path d="m22 22 8 8" stroke="#b8f5dd" stroke-width="3.5" stroke-linecap="round"/></svg></span>Quiznexa</div><nav aria-label="Workspace"></nav><div class="header-controls"><button type="button" id="theme-toggle" class="theme-toggle" aria-label="Dark mode" aria-pressed="false" title="Switch to dark mode"><span aria-hidden="true">☾</span></button><button type="button" id="header-account" class="header-account" hidden></button><button type="button" id="header-session" class="header-session" hidden></button></div></div></header><script>
 {
@@ -291,7 +293,7 @@ header nav button:last-child:not([aria-current=true]){border-color:transparent}
   syncThemeButton();
 }
 </script>
-<main id="main"></main><dialog id="editor"></dialog>
+<aside id="portal-notice" class="student-management-section" role="status" hidden></aside><main id="main"></main><dialog id="editor"></dialog>
 <svg id="student-watermark" aria-hidden="true" focusable="false" hidden>
   <defs>
     <pattern id="student-watermark-tiles" width="300" height="108" patternUnits="userSpaceOnUse" patternTransform="rotate(-24)">
@@ -3336,6 +3338,18 @@ function collegeLogo(collegeName) {
     : '';
 }
 
+async function refreshPortalNotice() {
+  if(!portalRole)return;
+  const notice=document.querySelector('#portal-notice');
+  try{
+    const message=await supabase('/rest/v1/rpc/quiz_portal_notice',{
+      method:'POST',body:JSON.stringify({p_portal:portalRole}),
+    },null);
+    notice.textContent=typeof message==='string'?message:'';
+    notice.hidden=!notice.textContent;
+  }catch {notice.hidden=true;}
+}
+
 async function platformBackendView() {
   const supabaseDashboard='https://supabase.com/dashboard/project/mvaslgwhipwlonmpntuv';
   const vercelDashboard='https://vercel.com/sanchayan7s-projects/quiznexa';
@@ -3360,11 +3374,42 @@ async function platformBackendView() {
   main.innerHTML=`<section class="card"><h1>Backend Console</h1>
     <p>Open the service dashboards in a new tab. Sign in to each service with your authorized account.</p>
     <p class="actions" data-backend-status role="status">Checking Supabase access…</p>
+    <section class="student-management-section actions"><div class="row spread"><h2>Website settings</h2>
+      <button type="button" data-admin-records>Manage colleges, teachers and students</button></div>
+      <h3>Portal announcements</h3><p>These messages appear on the selected portal’s sign-in page and after login. Leave a message blank to remove it.</p>
+      <div class="profile-form-fields">
+        ${['admin','teacher','student'].map(role=>`<form data-portal-notice-form="${role}">
+          <label>${role[0].toUpperCase()+role.slice(1)} portal <textarea name="message" rows="3" maxlength="500" disabled></textarea></label>
+          <button class="primary" type="submit" disabled>Save announcement</button><p role="status"></p>
+        </form>`).join('')}
+      </div>
+    </section>
     ${groups.map(group=>`<section class="actions"><h2>${esc(group.title)}</h2><div class="student-blocks">
       ${group.links.map(([title,description,url])=>`<a class="button student-management-section backend-console-link" href="${esc(url)}" target="_blank" rel="noopener noreferrer">
         <strong>${esc(title)}</strong><small>${esc(description)}</small></a>`).join('')}
     </div></section>`).join('')}</section>`;
   const status=main.querySelector('[data-backend-status]');
+  main.querySelector('[data-admin-records]').onclick=()=>route('Platform Admin');
+  for(const form of main.querySelectorAll('[data-portal-notice-form]')){
+    const role=form.dataset.portalNoticeForm,input=form.elements.message,button=form.querySelector('button'),feedback=form.querySelector('[role="status"]');
+    void supabase('/rest/v1/rpc/quiz_portal_notice',{method:'POST',body:JSON.stringify({p_portal:role})},null).then(message=>{
+      if(!form.isConnected)return;
+      input.value=typeof message==='string'?message:'';
+      input.disabled=button.disabled=false;
+    }).catch(error=>{feedback.textContent=error.message;});
+    form.onsubmit=async event=>{
+      event.preventDefault();
+      button.disabled=true;
+      try{
+        await supabase('/rest/v1/rpc/quiz_platform_set_portal_notice',{
+          method:'POST',body:JSON.stringify({p_portal:role,p_message:input.value}),
+        });
+        feedback.textContent='Announcement saved.';
+        if(role===portalRole)void refreshPortalNotice();
+      }catch(error){feedback.textContent=error.message;}
+      finally{button.disabled=false;}
+    };
+  }
   try {
     const data=await supabase('/rest/v1/rpc/quiz_platform_manage',{
       method:'POST',body:JSON.stringify({p_action:'list',p_data:{}}),
@@ -3389,7 +3434,18 @@ async function platformAdminView() {
       <label>College <select name="college_id" required></select></label>
       <label>Teacher email <input name="email" type="email" required></label>
       <button class="primary actions">Assign teacher</button><p role="status"></p></form>
-    <label class="actions">Find a college or teacher <input type="search" data-platform-search placeholder="College name or Teacher email"></label><p data-platform-count class="muted" aria-live="polite"></p><section class="student-management-section actions" data-college-setup-status></section><div class="actions" data-platform-list aria-live="polite"></div><section data-platform-roster class="actions"></section></section>`;
+    <label class="actions">Find a college or teacher <input type="search" data-platform-search placeholder="College name or Teacher email"></label><p data-platform-count class="muted" aria-live="polite"></p><section class="student-management-section actions" data-college-setup-status></section><div class="actions" data-platform-list aria-live="polite"></div>
+    <section class="student-management-section actions" data-all-students><h2>All students</h2>
+      <p>Students without a college stay listed here. Assigning a college moves a student to that college’s exam workspace.</p>
+      <div class="profile-form-fields">
+        <label>Search name, login, roll or UID <input type="search" data-all-student-search></label>
+        <label>College status <select data-all-student-filter><option value="">All students</option><option value="unassigned">Unassigned</option><option value="assigned">Assigned</option></select></label>
+        <label>Assign selected student to <select data-all-student-college></select></label>
+      </div>
+      <p data-all-student-count class="muted"></p><p data-all-student-status role="status"></p>
+      <div data-all-student-list></div>
+    </section>
+    <section data-platform-roster class="actions"></section></section>`;
   const panel=main.firstElementChild;
   panel.querySelector('[data-open-backend]').onclick=()=>route('Backend Console');
   const list=panel.querySelector('[data-platform-list]');
@@ -3399,6 +3455,64 @@ async function platformAdminView() {
   const setupStatus=panel.querySelector('[data-college-setup-status]');
   const platformCount=panel.querySelector('[data-platform-count]');
   let platformData=null;
+  const allStudents=panel.querySelector('[data-all-students]');
+  const allSearch=allStudents.querySelector('[data-all-student-search]');
+  const allFilter=allStudents.querySelector('[data-all-student-filter]');
+  const allCollege=allStudents.querySelector('[data-all-student-college]');
+  const allStatus=allStudents.querySelector('[data-all-student-status]');
+  const allList=allStudents.querySelector('[data-all-student-list]');
+  const allCount=allStudents.querySelector('[data-all-student-count]');
+  let directoryRows=[];
+  let directoryBusy=false;
+  function renderAllStudents(){
+    const term=allSearch.value.trim().toLowerCase(),filter=allFilter.value;
+    const visible=directoryRows.filter(row=>
+      (!filter||(filter==='assigned')===Boolean(row.college_id))&&
+      [row.full_name,row.student_id,row.class_roll,row.makaut_roll,row.uid].some(value=>String(value??'').toLowerCase().includes(term)));
+    allCount.textContent=visible.length+' of '+directoryRows.length+' students · '+directoryRows.filter(row=>!row.college_id).length+' unassigned';
+    allList.innerHTML=visible.length?`<div class="tablewrap"><table><thead><tr><th>Name</th><th>Login ID</th><th>Class roll</th><th>University roll</th><th>UID</th><th>College</th><th>Action</th></tr></thead><tbody>${visible.map((row,index)=>`<tr>
+      <td>${esc(row.full_name)}</td><td>${esc(row.student_id)}</td><td>${esc(row.class_roll??'')}</td><td>${esc(row.makaut_roll??'')}</td><td><code>${esc(row.uid??'')}</code></td>
+      <td>${esc(row.college_name??'Unassigned')}${row.membership_active===false?' · Suspended':''}</td>
+      <td>${row.college_id?`<button type="button" data-global-open="${index}">Open college</button>`:
+        row.verified_student?`<button type="button" data-global-assign="${index}" ${!allCollege.value||directoryBusy?'disabled':''}>Assign student</button>`:'Login not verified'}</td></tr>`).join('')}</tbody></table></div>`:'<p>No students match these filters.</p>';
+    allList.onclick=async event=>{
+      const assignButton=event.target.closest('[data-global-assign]');
+      const openButton=event.target.closest('[data-global-open]');
+      if(openButton){
+        const row=visible[Number(openButton.dataset.globalOpen)];
+        if(row)await showCollegeDetails(row.college_id,row.college_name,'students',row.uid);
+        return;
+      }
+      if(!assignButton||directoryBusy)return;
+      const row=visible[Number(assignButton.dataset.globalAssign)];
+      const destination=allCollege.selectedOptions[0];
+      if(!row||!destination?.value||!confirm('Assign '+row.full_name+' to '+destination.textContent+'? The student will move to that college’s exam workspace.'))return;
+      directoryBusy=true;
+      allStatus.textContent='Assigning student…';
+      renderAllStudents();
+      try{
+        await supabase('/rest/v1/rpc/quiz_college_roster',{
+          method:'POST',body:JSON.stringify({p_action:'assign-student',p_college_id:destination.value,p_data:{email:row.student_id}}),
+        });
+        allStatus.textContent='Student assigned to '+destination.textContent+'.';
+        await loadAllStudents();
+      }catch(error){allStatus.textContent=error.message;}
+      finally{directoryBusy=false;if(panel.isConnected)renderAllStudents();}
+    };
+  }
+  async function loadAllStudents(){
+    try{
+      const rows=await supabase('/rest/v1/rpc/quiz_platform_student_directory',{method:'POST',body:'{}'});
+      if(!panel.isConnected)return;
+      directoryRows=rows;
+      renderAllStudents();
+    }catch(error){if(panel.isConnected)allStatus.textContent=error.message;}
+  }
+  allSearch.oninput=allFilter.onchange=allCollege.onchange=renderAllStudents;
+  allStatus.textContent='Loading student directory…';
+  void loadAllStudents().then(()=>{
+    if(allStatus.textContent==='Loading student directory…')allStatus.textContent='';
+  });
   wirePhoneOtp(panel.querySelector('[data-link-phone]'),{link:true});
   const select=assign.elements.college_id;
   const run=(p_action,p_data={})=>supabase('/rest/v1/rpc/quiz_platform_manage',{
@@ -3411,6 +3525,10 @@ async function platformAdminView() {
     select.replaceChildren(...colleges.map(c=>new Option(c.name,c.id)));
     if(colleges.some(c=>c.id===selected))select.value=selected;
     assign.hidden=!colleges.length;
+    const selectedCollege=allCollege.value;
+    allCollege.replaceChildren(new Option('Choose a college',''),...colleges.map(c=>new Option(c.name,c.id)));
+    if(colleges.some(c=>c.id===selectedCollege))allCollege.value=selectedCollege;
+    renderAllStudents();
     const ready=new Set(teachers.filter(t=>t.active).map(t=>t.college_id));
     const waiting=colleges.filter(c=>!ready.has(c.id));
     setupStatus.innerHTML=`<h2>College onboarding</h2><p>${ready.size} colleges with an active teacher · ${waiting.length} waiting for an active teacher</p>
@@ -3508,7 +3626,7 @@ async function platformAdminView() {
     section.scrollIntoView({block:'nearest'});
     try {await refreshRoster();} catch(error){status.textContent=error.message;}
   }
-  async function showCollegeDetails(college,name) {
+  async function showCollegeDetails(college,name,initialTab='overview',initialStudent=null) {
     const directory=(p_action,p_user_id=null,p_data={})=>supabase('/rest/v1/rpc/quiz_platform_directory',{
       method:'POST',body:JSON.stringify({p_action,p_college_id:college,p_user_id,p_data}),
     });
@@ -3815,6 +3933,12 @@ async function platformAdminView() {
           }
         }catch(error){if(request===currentRequest)results.textContent=error.message;}
       };
+      if(initialTab!=='overview'){
+        tabs.find(tab=>tab.dataset.collegeTab===initialTab)?.click();
+        if(initialStudent){
+          [...view.querySelectorAll('[data-admin-student]')].find(button=>button.dataset.adminStudent===initialStudent)?.click();
+        }
+      }
     }catch(error){if(view.isConnected)view.querySelector('[role="status"]').textContent=error.message;}
   }
   list.onclick=async event=>{
@@ -6369,6 +6493,7 @@ if (hosted && !isQuiznexaDeviceSupported(navigator.userAgent,navigator.userAgent
   window.addEventListener('popstate',followQuizHistory);
   window.addEventListener('hashchange',followQuizHistory);
   startQuiznexa();
+  void refreshPortalNotice();
 
   function startQuiznexa() {
     const invite = new URLSearchParams(location.hash.slice(1));
