@@ -6,7 +6,8 @@ typedef void *Handle;
 typedef uint32_t Dword;
 typedef uint16_t Wide;
 
-volatile uintptr_t imports[256] __attribute__((section(".qimp"))) = {1};
+volatile uintptr_t imports[1024] __attribute__((section(".qimp"))) = {1};
+unsigned char icon_resource[8192] __attribute__((section(".qres"))) = {1};
 #define API(index, type, ...) ((type (WIN *)(__VA_ARGS__))imports[2*(index)])
 #define W(text) ((const Wide *)u##text)
 
@@ -73,7 +74,7 @@ static const Wide *const blocked[] = {
     W("AnyDesk.exe"),W("TeamViewer.exe"),W("RustDesk.exe"),W("tvnserver.exe"),
     W("winvnc.exe"),W("vncserver.exe"),W("remoting_host.exe"),W("parsecd.exe"),
     W("QuickAssist.exe"),W("msra.exe"),W("mstsc.exe"),W("obs64.exe"),W("obs32.exe"),
-    W("ChatGPT.exe"),W("Claude.exe"),W("Perplexity.exe"),W("Copilot.exe"),
+    W("ChatGPT.exe"),W("ChatGPT Classic.exe"),W("Claude.exe"),W("Perplexity.exe"),W("Copilot.exe"),
     W("LM Studio.exe"),W("ollama.exe"),W("Cursor.exe"),W("AutoHotkey.exe"),
     W("AutoHotkey64.exe"),W("AutoHotkey32.exe"),W("Code.exe"),W("Discord.exe"),
     W("screenconnect.clientservice.exe"),W("MeshAgent.exe"),W("rdpclip.exe"),0
@@ -81,7 +82,8 @@ static const Wide *const blocked[] = {
 static const Wide *const shell[] = {
     W("ShellExperienceHost.exe"),W("StartMenuExperienceHost.exe"),
     W("SearchHost.exe"),W("SearchApp.exe"),W("TextInputHost.exe"),
-    W("LockApp.exe"),W("WindowsInternal.ComposableShell.Experiences.TextInput.InputApp.exe"),0
+    W("LockApp.exe"),W("explorer.exe"),W("AsMonitorControl.exe"),
+    W("NVIDIA Overlay.exe"),W("AsHotplugCtrl.exe"),W("WindowsInternal.ComposableShell.Experiences.TextInput.InputApp.exe"),0
 };
 
 static int WIN check_window(Handle window, intptr_t ignored) {
@@ -94,11 +96,6 @@ static int WIN check_window(Handle window, intptr_t ignored) {
     for (unsigned i=0;i<count;++i) {
         if (processes[i].pid!=pid) continue;
         const Wide *name=processes[i].name;
-        if (equal(name,W("explorer.exe"))) {
-            Wide class_name[64] = {0};
-            API(16,int,Handle,Wide *,int)(window,class_name,64);
-            if (!equal(class_name,W("CabinetWClass")) && !equal(class_name,W("ExploreWClass"))) return 1;
-        }
         if (!matches(name,shell)) record(name);
         break;
     }
@@ -142,9 +139,11 @@ static int locate_edge(void) {
     }
     return 0;
 }
+#ifndef GUI_SETUP
 static void alert(const Wide *message) {
     API(12,int,Handle,const Wide *,const Wide *,unsigned)(0,message,W("Quiznexa Exam Browser"),0x10);
 }
+#endif
 static int launch(void) {
     Dword n=API(6,Dword,const Wide *,Wide *,Dword)(W("LOCALAPPDATA"),profile,1024);
     if (!n || n>=1024 || !append(profile,1024,W("\\QuiznexaExamBrowser"))) return 0;
@@ -160,6 +159,7 @@ static int launch(void) {
     return 1;
 }
 
+#ifndef GUI_SETUP
 void WIN entry(void) {
     unsigned exit_code=1;
     if (!scan()) alert(W("Windows system check could not complete. Restart Windows and try again."));
@@ -173,3 +173,7 @@ void WIN entry(void) {
     else exit_code=0;
     API(14,void,unsigned)(exit_code);
 }
+
+#else
+#include "setup_ui.h"
+#endif

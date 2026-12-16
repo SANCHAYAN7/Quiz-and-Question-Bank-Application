@@ -72,6 +72,11 @@ int main(void) {
     };
     for(unsigned i=0;i<sizeof(callbacks)/sizeof(*callbacks);++i) imports[2*i]=callbacks[i];
     test(W("SearchHost.exe"),1,0,0);
+    test(W("explorer.exe"),1,0,0);
+    test(W("NVIDIA Overlay.exe"),1,0,0);
+    test(W("AsMonitorControl.exe"),1,0,0);
+    test(W("AsHotplugCtrl.exe"),1,0,0);
+    test(W("ChatGPT Classic.exe"),0,0,1);
     test(W("chrome.exe"),1,0,1);
     test(W("ANYDESK.EXE"),0,0,1);
     test(W("Claude.exe"),0,0,1);
