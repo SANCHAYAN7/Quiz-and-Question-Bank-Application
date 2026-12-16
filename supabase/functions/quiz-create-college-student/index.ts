@@ -8,7 +8,7 @@ const headers = {
 function reply(status: number, body: Record<string, unknown>) {
   return new Response(JSON.stringify(body),{status,headers:{...headers,'Content-Type':'application/json'}});
 }
-Deno.serve(async request => {
+async function handleRequest(request: Request) {
   if (request.method === 'OPTIONS') return new Response(null,{status:204,headers});
   if (request.method !== 'POST') return reply(405,{message:'Use POST.'});
   const authorization=request.headers.get('authorization');
@@ -58,4 +58,15 @@ Deno.serve(async request => {
   } catch {
     return reply(400,{message:'Could not process the student details.'});
   }
+}
+
+const portalOrigins = new Set(["https://quiznexa-five.vercel.app","https://quiznexa-teacher.vercel.app"]);
+Deno.serve(async request => {
+  const response = await handleRequest(request);
+  const origin = request.headers.get('Origin');
+  const headers = new Headers(response.headers);
+  headers.delete('Access-Control-Allow-Origin');
+  if (origin && portalOrigins.has(origin)) headers.set('Access-Control-Allow-Origin',origin);
+  headers.set('Vary','Origin');
+  return new Response(response.body,{status:response.status,statusText:response.statusText,headers});
 });

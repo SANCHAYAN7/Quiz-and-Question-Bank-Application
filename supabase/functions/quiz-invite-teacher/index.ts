@@ -4,7 +4,7 @@ const cors = {'Access-Control-Allow-Origin':site,'Access-Control-Allow-Headers':
 function respond(status: number, body: Record<string, unknown>) {
   return new Response(JSON.stringify(body), {status,headers:{...cors,'Content-Type':'application/json','Cache-Control':'no-store'}});
 }
-Deno.serve(async request => {
+async function handleRequest(request: Request) {
   if (request.method === 'OPTIONS') return new Response(null,{status:204,headers:cors});
   if (request.method !== 'POST') return respond(405,{message:'Use POST.'});
   const authorization = request.headers.get('authorization');
@@ -26,7 +26,9 @@ Deno.serve(async request => {
       return respond(400,{message:'Enter a valid teacher email.'});
     }
     const inviteURL = new URL(url+'/auth/v1/invite');
-    inviteURL.searchParams.set('redirect_to',site+'/');
+    const teacherSite = request.headers.get('Origin') === 'https://quiznexa-admin.vercel.app'
+      ? 'https://quiznexa-teacher.vercel.app' : site;
+    inviteURL.searchParams.set('redirect_to',teacherSite+'/');
     const invite = await fetch(inviteURL,{
       method:'POST',headers:{apikey:service,authorization:'Bearer '+service,'Content-Type':'application/json'},
       body:JSON.stringify({email}),
@@ -36,4 +38,15 @@ Deno.serve(async request => {
   } catch {
     return respond(503,{message:'Invitations are temporarily unavailable.'});
   }
+}
+
+const portalOrigins = new Set(["https://quiznexa-five.vercel.app","https://quiznexa-admin.vercel.app"]);
+Deno.serve(async request => {
+  const response = await handleRequest(request);
+  const origin = request.headers.get('Origin');
+  const headers = new Headers(response.headers);
+  headers.delete('Access-Control-Allow-Origin');
+  if (origin && portalOrigins.has(origin)) headers.set('Access-Control-Allow-Origin',origin);
+  headers.set('Vary','Origin');
+  return new Response(response.body,{status:response.status,statusText:response.statusText,headers});
 });
