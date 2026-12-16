@@ -3465,6 +3465,9 @@ async function platformAdminView() {
     try {await refreshRoster();} catch(error){status.textContent=error.message;}
   }
   async function showCollegeDetails(college,name) {
+    const directory=(p_action,p_user_id=null,p_data={})=>supabase('/rest/v1/rpc/quiz_platform_directory',{
+      method:'POST',body:JSON.stringify({p_action,p_college_id:college,p_user_id,p_data}),
+    });
     const overview=(exam=null)=>supabase('/rest/v1/rpc/quiz_platform_college_overview',{
       method:'POST',body:JSON.stringify({p_college_id:college,p_exam_id:exam}),
     });
@@ -3473,17 +3476,80 @@ async function platformAdminView() {
     const view=rosterPanel.firstElementChild;
     view.scrollIntoView({block:'nearest'});
     try{
-      const data=await overview();
+      const [data,records]=await Promise.all([overview(),directory('directory')]);
       if(!view.isConnected)return;
-      view.innerHTML=`<h2>${esc(name)}</h2><p>${data.student_count} student memberships</p>
+      const collegeFields={code:'College code',address:'Address',website:'Website',email:'Office email',phone:'Office phone',principal:'Principal',exam_contact:'Exam office contact',affiliation:'Affiliation',notes:'Notes'};
+      const teacherFields={full_name:'Full name',employee_id:'Employee ID',department:'Department',semester:'Semester or semesters',subjects:'Subjects',designation:'Designation',responsibilities:'Responsibilities',phone:'Phone',contact_email:'Contact email',notes:'Notes'};
+      const fields=(labels,values)=>Object.entries(labels).map(([key,label])=>`<label>${label}<input name="${key}" maxlength="1500" value="${esc(values?.[key]??'')}"></label>`).join('');
+      view.innerHTML=`<h2 data-edit-college-name>${esc(name)}</h2><p>${data.student_count} student memberships</p>
+        <details class="item"><summary>Edit college profile</summary>
+          <form data-college-profile><div class="profile-form-fields">
+            <label>College name <input name="name" value="${esc(name)}" maxlength="160" required></label>
+            ${fields(collegeFields,records.college)}
+          </div><button class="primary">Save college profile</button><p role="status"></p></form></details>
+        <article class="item"><h3>Teacher profiles</h3>
+          ${records.teachers.map(t=>`<details class="item"><summary>${esc(t.email)}</summary>
+            <p>UID <code>${esc(t.uid)}</code></p>
+            <form data-teacher-profile="${esc(t.uid)}"><div class="profile-form-fields">${fields(teacherFields,t.profile)}</div>
+            <button class="primary">Save teacher profile</button><p role="status"></p></form></details>`).join('')||'<p>No teachers assigned.</p>'}</article>
+        <article class="item"><h3>Student directory</h3>
+          <label>Search by UID, name or email <input type="search" data-admin-student-search></label>
+          <p data-admin-student-count aria-live="polite"></p><div data-admin-students></div>
+          <section data-admin-student-detail aria-live="polite"></section></article>
         <article class="item"><h3>Teacher accounts</h3>${data.teachers.length?data.teachers.map(t=>`<p><strong>${esc(t.email)}</strong> · ${t.active?'Active':'Suspended'} · ${t.email_verified?'Verified':'Awaiting email verification'}<br>Created ${esc(date(t.created_at))} · Last sign-in ${esc(date(t.last_sign_in_at))}</p>`).join(''):'<p>No teachers assigned.</p>'}</article>
         <article class="item"><h3>Scheduled exams</h3>${data.exams.length?data.exams.map(e=>`<p><strong>${esc(e.title)}</strong> · ${esc(date(e.opens_at))} – ${esc(date(e.closes_at))}${e.cancelled_at?' · Cancelled':''}
           <button type="button" data-college-exam="${esc(e.id)}">View marks</button></p>`).join(''):'<p>No college exams scheduled.</p>'}</article>
         <section data-admin-exam-results aria-live="polite"></section>
         <article class="item"><h3>Recent college activity</h3>${data.activity.length?data.activity.map(a=>`<p>${esc(date(a.recorded_at))} · ${esc(a.event.replaceAll('-',' '))} · ${esc(a.actor_email||'Account unavailable')}${a.subject_email?' → '+esc(a.subject_email):''}</p>`).join(''):'<p>No activity recorded.</p>'}</article>`;
+      function saveProfile(form,action,uid=null) {
+        form.onsubmit=async event=>{
+          event.preventDefault();
+          const button=form.querySelector('button'),status=form.querySelector('[role="status"]');
+          const values=Object.fromEntries(new FormData(form));
+          button.disabled=true;
+          try{
+            await directory(action,uid,values);
+            status.textContent='Profile saved.';
+            if(action==='edit-college'){
+              view.querySelector('[data-edit-college-name]').textContent=values.name.trim();
+              await refresh();
+            }
+          }catch(error){status.textContent=error.message;}
+          finally{button.disabled=false;}
+        };
+      }
+      saveProfile(view.querySelector('[data-college-profile]'),'edit-college');
+      for(const form of view.querySelectorAll('[data-teacher-profile]'))saveProfile(form,'edit-teacher',form.dataset.teacherProfile);
+      const studentSearch=view.querySelector('[data-admin-student-search]');
+      const studentList=view.querySelector('[data-admin-students]');
+      const studentDetail=view.querySelector('[data-admin-student-detail]');
+      const studentCount=view.querySelector('[data-admin-student-count]');
+      let studentRequest=0;
+      function renderStudents(){
+        const term=studentSearch.value.trim().toLowerCase();
+        const found=records.students.filter(row=>[row.uid,row.email,row.full_name].some(value=>String(value??'').toLowerCase().includes(term)));
+        studentCount.textContent=found.length+' of '+records.students.length+' students';
+        studentList.innerHTML=found.map(p=>`<p class="item">${esc(p.full_name||p.email)} · <code>${esc(p.uid)}</code> · ${p.active?'Active':'Suspended'}
+          <button type="button" data-admin-student="${esc(p.uid)}">View details</button></p>`).join('')||'<p>No students found.</p>';
+      }
+      studentSearch.oninput=renderStudents;
+      renderStudents();
       const results=view.querySelector('[data-admin-exam-results]');
       let currentRequest=0;
       view.onclick=async event=>{
+        const student=event.target.closest('[data-admin-student]');
+        if(student){
+          const request=++studentRequest;
+          studentDetail.textContent='Loading student details…';
+          try{
+            const p=await directory('student-details',student.dataset.adminStudent);
+            if(!view.isConnected||request!==studentRequest)return;
+            const info={uid:p.uid,email:p.email,...p.roster,...p.profile};
+            studentDetail.innerHTML=`<h3>${esc(p.roster?.full_name??p.email)}</h3><dl class="profile-details">
+              ${Object.entries(info).map(([field,value])=>`<div><dt>${esc(field.replaceAll('_',' '))}</dt><dd>${esc(value??'')}</dd></div>`).join('')}</dl>`;
+          } catch(error){if(request===studentRequest)studentDetail.textContent=error.message;}
+          return;
+        }
         const button=event.target.closest('[data-college-exam]');
         if(!button)return;
         const exam=data.exams.find(e=>e.id===button.dataset.collegeExam);
