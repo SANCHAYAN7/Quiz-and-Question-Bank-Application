@@ -268,6 +268,8 @@ header nav button:last-child:not([aria-current=true]){border-color:transparent}
 .login-password-toggle:hover{background:var(--accent-soft);color:var(--ink)}
 .login-password-toggle:focus-visible{outline-offset:-3px}
 .login-password-field input[type="password"]~button .password-eye-slash{display:none}
+[data-college-tab][aria-pressed="true"]{background:var(--accent-soft);border-color:var(--accent);color:var(--accent-deep)}
+[data-college-section][hidden]{display:none}
 </style>
 <header><div><div class="brand"><span class="quiznexa-logo" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" width="40" height="40" viewBox="0 0 40 40"><defs><linearGradient id="g" x2="1" y2="1" gradientUnits="objectBoundingBox"><stop stop-color="#526dff"/><stop offset="1" stop-color="#2839b5"/></linearGradient></defs><rect width="40" height="40" rx="11" fill="url(#g)"/><circle cx="18.5" cy="18.5" r="9" fill="none" stroke="white" stroke-width="3.5"/><path d="m22 22 8 8" stroke="#b8f5dd" stroke-width="3.5" stroke-linecap="round"/></svg></span>Quiznexa</div><nav aria-label="Workspace"></nav><div class="header-controls"><button type="button" id="theme-toggle" class="theme-toggle" aria-label="Dark mode" aria-pressed="false" title="Switch to dark mode"><span aria-hidden="true">☾</span></button><button type="button" id="header-account" class="header-account" hidden></button><button type="button" id="header-session" class="header-session" hidden></button></div></div></header><script>
 {
@@ -3481,27 +3483,135 @@ async function platformAdminView() {
       const collegeFields={code:'College code',address:'Address',website:'Website',email:'Office email',phone:'Office phone',principal:'Principal',exam_contact:'Exam office contact',affiliation:'Affiliation',notes:'Notes'};
       const teacherFields={full_name:'Full name',employee_id:'Employee ID',department:'Department',semester:'Semester or semesters',subjects:'Subjects',designation:'Designation',responsibilities:'Responsibilities',phone:'Phone',contact_email:'Contact email',notes:'Notes'};
       const fields=(labels,values)=>Object.entries(labels).map(([key,label])=>`<label>${label}<input name="${key}" maxlength="1500" value="${esc(values?.[key]??'')}"></label>`).join('');
-      view.innerHTML=`<h2 data-edit-college-name>${esc(name)}</h2><p>${data.student_count} student memberships</p>
-        <details class="item"><summary>Edit college profile</summary>
+      view.innerHTML=`<h2 data-edit-college-name>${esc(name)}</h2>
+        <nav class="actions" aria-label="College management">
+          <button type="button" data-college-tab="overview" aria-pressed="true">College profile</button>
+          <button type="button" data-college-tab="teachers" aria-pressed="false">Teachers (${records.teachers.length})</button>
+          <button type="button" data-college-tab="students" aria-pressed="false">Students (${records.students.length})</button>
+          <button type="button" data-college-tab="exams" aria-pressed="false">Exams</button>
+          <button type="button" data-college-tab="activity" aria-pressed="false">Activity log</button>
+        </nav>
+        <section data-college-section="overview" class="actions">
+        <p>${data.student_count} student memberships · ${records.teachers.length} teachers</p>
+        <details class="item" open><summary>Edit college profile</summary>
           <form data-college-profile><div class="profile-form-fields">
             <label>College name <input name="name" value="${esc(name)}" maxlength="160" required></label>
             ${fields(collegeFields,records.college)}
-          </div><button class="primary">Save college profile</button><p role="status"></p></form></details>
-        <article class="item"><h3>Teacher profiles</h3>
+          </div><button class="primary">Save college profile</button><p role="status"></p></form></details></section>
+        <section data-college-section="teachers" class="actions" hidden><article class="item"><h3>Teacher profiles</h3>
           ${records.teachers.map(t=>`<details class="item"><summary>${esc(t.email)}</summary>
             <p>UID <code>${esc(t.uid)}</code></p>
             <form data-teacher-profile="${esc(t.uid)}"><div class="profile-form-fields">${fields(teacherFields,t.profile)}</div>
             <button class="primary">Save teacher profile</button><p role="status"></p></form></details>`).join('')||'<p>No teachers assigned.</p>'}</article>
-        <article class="item"><h3>Student directory</h3>
+                <article class="item"><h3>Teacher accounts</h3>${data.teachers.length?data.teachers.map(t=>`<p><strong>${esc(t.email)}</strong> · ${t.active?'Active':'Suspended'} · ${t.email_verified?'Verified':'Awaiting email verification'}<br>Created ${esc(date(t.created_at))} · Last sign-in ${esc(date(t.last_sign_in_at))}</p>`).join(''):'<p>No teachers assigned.</p>'}</article>
+        </section><section data-college-section="students" class="actions" hidden><article class="item"><h3>Student directory</h3>
           <label>Search by UID, name or email <input type="search" data-admin-student-search></label>
           <p data-admin-student-count aria-live="polite"></p><div data-admin-students></div>
-          <section data-admin-student-detail aria-live="polite"></section></article>
-        <article class="item"><h3>Teacher accounts</h3>${data.teachers.length?data.teachers.map(t=>`<p><strong>${esc(t.email)}</strong> · ${t.active?'Active':'Suspended'} · ${t.email_verified?'Verified':'Awaiting email verification'}<br>Created ${esc(date(t.created_at))} · Last sign-in ${esc(date(t.last_sign_in_at))}</p>`).join(''):'<p>No teachers assigned.</p>'}</article>
+          <section data-admin-student-detail aria-live="polite"></section></article></section>
+        <section data-college-section="exams" class="actions" hidden>
         <article class="item"><h3>Scheduled exams</h3>${data.exams.length?data.exams.map(e=>`<p><strong>${esc(e.title)}</strong> · ${esc(date(e.opens_at))} – ${esc(date(e.closes_at))}${e.cancelled_at?' · Cancelled':''}
           <button type="button" data-college-exam="${esc(e.id)}">View marks</button>
           ${!e.cancelled_at&&Date.parse(e.closes_at)>Date.now()?`<button type="button" data-admin-reschedule="${esc(e.id)}">Reschedule</button>`:''}</p>`).join(''):'<p>No college exams scheduled.</p>'}</article>
         <section data-admin-exam-edit class="actions"></section><section data-admin-exam-results aria-live="polite"></section>
-        <article class="item"><h3>Recent college activity</h3>${data.activity.length?data.activity.map(a=>`<p>${esc(date(a.recorded_at))} · ${esc(a.event.replaceAll('-',' '))} · ${esc(a.actor_email||'Account unavailable')}${a.subject_email?' → '+esc(a.subject_email):''}</p>`).join(''):'<p>No activity recorded.</p>'}</article>`;
+        </section><section data-college-section="activity" class="actions" hidden>
+          <h3>College activity log</h3>
+          <div class="profile-form-fields"><label>Date (IST) <input type="date" data-activity-date></label>
+          <label>Teacher <select data-activity-teacher><option value="">All college activity</option>
+            ${records.teachers.map(t=>`<option value="${esc(t.uid)}">${esc(t.email)}</option>`).join('')}</select></label></div>
+          <p class="muted">The first page refreshes every 15 seconds while this tab is open.</p>
+          <div class="row actions">
+            <button type="button" data-activity-refresh>Refresh</button>
+            <button type="button" data-activity-next hidden>Earlier events</button>
+            <button type="button" data-activity-recent hidden>Latest events</button>
+            <button type="button" data-activity-export disabled>Download displayed log</button>
+          </div>
+          <p role="status" data-activity-status></p><div data-activity-list></div>
+        </section>`;
+      const tabs=[...view.querySelectorAll('[data-college-tab]')];
+      const sections=[...view.querySelectorAll('[data-college-section]')];
+      const log=view.querySelector('[data-college-section="activity"]');
+      const logTable=log.querySelector('[data-activity-list]');
+      const logStatus=log.querySelector('[data-activity-status]');
+      const logDate=log.querySelector('[data-activity-date]');
+      const logTeacher=log.querySelector('[data-activity-teacher]');
+      const logNext=log.querySelector('[data-activity-next]');
+      const logRecent=log.querySelector('[data-activity-recent]');
+      const logExport=log.querySelector('[data-activity-export]');
+      logDate.value=new Date(Date.now()+330*60000).toISOString().slice(0,10);
+      let logCursor=null,logRows=[],logKey='',logTimer,logRequest=0;
+      function activityDetail(details) {
+        if(!details)return '';
+        const changes=[];
+        if(details.exam_title)changes.push('Exam: '+details.exam_title);
+        if(details.previous_title&&details.previous_title!==details.exam_title)changes.push('Previous title: '+details.previous_title);
+        if(details.opens_at)changes.push('Opens: '+date(details.opens_at));
+        if(details.closes_at)changes.push('Closes: '+date(details.closes_at));
+        if(details.previous_opens_at&&details.previous_opens_at!==details.opens_at)changes.push('Previous opening: '+date(details.previous_opens_at));
+        if(details.previous_closes_at&&details.previous_closes_at!==details.closes_at)changes.push('Previous closing: '+date(details.previous_closes_at));
+        if(details.questions_changed)changes.push('Questions changed');
+        if(details.access_code_changed)changes.push('Access code changed');
+        if(details.score!=null)changes.push('Marks: '+(details.previous_score!=null?details.previous_score+' → ':'')+details.score);
+        return changes.join(' · ');
+      }
+      async function refreshActivity(){
+        clearTimeout(logTimer);
+        const request=++logRequest;
+        if(log.hidden||!view.isConnected||!logDate.value)return;
+        try{
+          const rows=await supabase('/rest/v1/rpc/quiz_platform_college_activity',{
+            method:'POST',body:JSON.stringify({p_college_id:college,p_day:logDate.value,p_teacher_id:logTeacher.value||null,p_before_id:logCursor}),
+          });
+          if(!view.isConnected||log.hidden||request!==logRequest)return;
+          const key=JSON.stringify(rows);
+          logRows=rows;
+          if(key!==logKey){
+            logKey=key;
+            logTable.innerHTML=rows.length?`<div class="tablewrap"><table><thead><tr><th>Time (IST)</th><th>Account</th><th>Action</th><th>Details</th></tr></thead><tbody>
+              ${rows.map(item=>`<tr><td>${esc(date(item.recorded_at))}</td><td>${esc(item.actor_email||'Account unavailable')}</td><td>${esc(item.event.replaceAll('-',' '))}</td>
+              <td>${esc([item.subject_email,activityDetail(item.details)].filter(Boolean).join(' · '))}</td></tr>`).join('')}</tbody></table></div>`:'<p>No recorded activity for this date and filter.</p>';
+          }
+          logStatus.textContent='';
+          logNext.hidden=rows.length<100;
+          logRecent.hidden=logCursor===null;
+          logExport.disabled=!rows.length;
+        } catch(error){if(request===logRequest)logStatus.textContent=error.message;}
+        finally{if(request===logRequest&&!log.hidden&&view.isConnected&&logCursor===null)logTimer=setTimeout(refreshActivity,15000);}
+      }
+      function resetActivity(){
+        logCursor=null;
+        logKey='';
+        logRows=[];
+        logTable.textContent='';
+        logExport.disabled=true;
+        logNext.hidden=logRecent.hidden=true;
+        logStatus.textContent='Loading activity…';
+        void refreshActivity();
+      }
+      logDate.onchange=logTeacher.onchange=logRecent.onclick=resetActivity;
+      logNext.onclick=()=>{if(logRows.length){logCursor=logRows.at(-1).id;void refreshActivity();}};
+      log.querySelector('[data-activity-refresh]').onclick=refreshActivity;
+      logExport.onclick=()=>{
+        const cell=value=>{
+          let text=String(value??'');
+          if(/^[\s\p{Cc}]*[=+\-@＝＋－＠]|^[\t\r\n]/u.test(text))text="'"+text;
+          return '"'+text.replaceAll('"','""')+'"';
+        };
+        const rows=[['Time (IST)','Account','Action','Subject','Details'],...logRows.map(item=>
+          [date(item.recorded_at),item.actor_email,item.event,item.subject_email,activityDetail(item.details)])];
+        const url=URL.createObjectURL(new Blob(['\ufeff'+rows.map(row=>row.map(cell).join(',')).join('\r\n')+'\r\n'],{type:'text/csv;charset=utf-8'}));
+        const download=document.createElement('a');
+        download.href=url;
+        download.download='quiznexa-college-activity-'+logDate.value+'.csv';
+        download.click();
+        setTimeout(()=>URL.revokeObjectURL(url),1000);
+      };
+      for(const tab of tabs)tab.onclick=()=>{
+        for(const button of tabs)button.setAttribute('aria-pressed',String(button===tab));
+        for(const section of sections)section.hidden=section.dataset.collegeSection!==tab.dataset.collegeTab;
+        if(!log.hidden)resetActivity();
+        else{clearTimeout(logTimer);logRequest++;}
+      };
+
       function saveProfile(form,action,uid=null) {
         form.onsubmit=async event=>{
           event.preventDefault();
@@ -3530,8 +3640,10 @@ async function platformAdminView() {
         const term=studentSearch.value.trim().toLowerCase();
         const found=records.students.filter(row=>[row.uid,row.email,row.full_name].some(value=>String(value??'').toLowerCase().includes(term)));
         studentCount.textContent=found.length+' of '+records.students.length+' students';
-        studentList.innerHTML=found.map(p=>`<p class="item">${esc(p.full_name||p.email)} · <code>${esc(p.uid)}</code> · ${p.active?'Active':'Suspended'}
-          <button type="button" data-admin-student="${esc(p.uid)}">View details</button></p>`).join('')||'<p>No students found.</p>';
+        studentList.innerHTML=found.length?`<div class="tablewrap"><table><thead><tr><th>Student</th><th>Login</th><th>UID</th><th>Status</th><th>Profile</th></tr></thead><tbody>${found.map(p=>`<tr>
+          <td>${esc(p.full_name||'—')}</td><td>${esc(p.email)}</td><td><code>${esc(p.uid)}</code></td><td>${p.active?'Active':'Suspended'}</td>
+          <td><button type="button" data-admin-student="${esc(p.uid)}">View details</button></td></tr>`).join('')}</tbody></table></div>`:'<p>No students found.</p>';
+
       }
       studentSearch.oninput=renderStudents;
       renderStudents();
