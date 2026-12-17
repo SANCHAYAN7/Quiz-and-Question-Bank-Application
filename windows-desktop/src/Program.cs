@@ -9,6 +9,12 @@ internal static class Program
     private static void Main()
     {
         ApplicationConfiguration.Initialize();
+        if (!PersonalInstall.IsInstalled)
+        {
+            PersonalInstall.RunSetup();
+            return;
+        }
+
         using var singleInstance = new Mutex(true, @"Local\Quiznexa.ExamBrowser", out bool fresh);
         if (!fresh)
         {
@@ -24,19 +30,12 @@ internal sealed class ExamWindow : Form
     private static readonly Color Navy = Color.FromArgb(16, 29, 58);
     private static readonly Color Ink = Color.FromArgb(25, 43, 81);
     private static readonly Color Blue = Color.FromArgb(54, 84, 222);
-    private static readonly HashSet<string> BlockedProcesses = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "AnyDesk", "TeamViewer", "RustDesk", "winvnc", "tvnserver", "remoting_host",
-        "parsecd", "QuickAssist", "msra", "mstsc", "rdpclip", "obs64", "obs32",
-        "ChatGPT", "ChatGPT Classic", "Claude", "Perplexity", "LM Studio", "ollama",
-        "AutoHotkey", "AutoHotkey64", "AutoHotkey32", "Cursor", "MeshAgent"
-    };
-
     private readonly WebView2 web = new() { Dock = DockStyle.Fill, Visible = false };
     private readonly Label health = new() { AutoSize = false, Width = 158, Height = 76 };
     private readonly Label headerStatus = new() { Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft };
     private readonly Label heading = new() { AutoSize = true };
     private readonly Label detail = new() { AutoSize = true, MaximumSize = new Size(520, 0) };
+    private readonly ListBox blockedApps = new() { Width = 400, Height = 138, Visible = false };
     private readonly Button retry = new() { AutoSize = true, Text = "Run system check" };
     private readonly Panel stage = new() { Dock = DockStyle.Fill, BackColor = Color.FromArgb(244, 247, 255) };
     private readonly System.Windows.Forms.Timer statusTimer = new() { Interval = 2000 };
@@ -84,6 +83,7 @@ internal sealed class ExamWindow : Form
         retry.Click += async (_, _) => await StartBrowser();
         welcome.Controls.Add(heading);
         welcome.Controls.Add(detail);
+        welcome.Controls.Add(blockedApps);
         welcome.Controls.Add(retry);
         stage.Controls.Add(welcome);
         void CenterWelcome() => welcome.Location =
@@ -153,8 +153,11 @@ internal sealed class ExamWindow : Form
             {
                 try
                 {
-                    if (process.SessionId == current.SessionId && BlockedProcesses.Contains(process.ProcessName))
-                        blockers.Add(process.ProcessName);
+                    if (process.SessionId != current.SessionId) continue;
+                    string name = process.ProcessName;
+                    if (ProcessPolicy.IsBlocked(name, false) ||
+                        (ProcessPolicy.IsBlocked(name, true) && process.MainWindowHandle != IntPtr.Zero))
+                        blockers.Add(name + ".exe");
                 }
                 catch (InvalidOperationException) { }
                 catch (System.ComponentModel.Win32Exception) { }
@@ -163,11 +166,22 @@ internal sealed class ExamWindow : Form
         return blockers.ToArray();
     }
 
+    private void ShowBlockers(IReadOnlyList<string> blockers)
+    {
+        heading.Text = "Close these apps and try again";
+        detail.Text = "Close these apps, then select Check again.";
+        blockedApps.Items.Clear();
+        foreach (string app in blockers) blockedApps.Items.Add(app);
+        blockedApps.Visible = true;
+        retry.Text = "Check again";
+    }
+
     private async Task StartBrowser()
     {
         if (initializing || closing) return;
         initializing = true;
         retry.Enabled = false;
+        blockedApps.Visible = false;
         heading.Text = "Checking this device…";
         detail.Text = "Looking for remote access and common background tools.";
         try
@@ -176,9 +190,7 @@ internal sealed class ExamWindow : Form
             if (closing) return;
             if (blockers.Count > 0)
             {
-                heading.Text = "Close these apps and try again";
-                detail.Text = string.Join(", ", blockers);
-                retry.Text = "Check again";
+                ShowBlockers(blockers);
                 return;
             }
             heading.Text = "Opening Student sign-in…";
@@ -196,6 +208,13 @@ internal sealed class ExamWindow : Form
                 if (closing) return;
                 ConfigureBrowser(web.CoreWebView2);
                 initialized = true;
+            }
+            var latest = await Task.Run(CheckSession);
+            if (closing) return;
+            if (latest.Count > 0)
+            {
+                ShowBlockers(latest);
+                return;
             }
             web.CoreWebView2.Navigate(ExamPolicy.StudentSignIn.AbsoluteUri);
         }
