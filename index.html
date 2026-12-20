@@ -28,6 +28,9 @@ nav button{border-color:transparent;color:#d3def2;background:transparent;font-si
 nav button:hover,nav button[aria-current=true]{background:#283a61;border-color:#42557d;color:#fff}
 nav button:last-child{border-color:#42557d}
 :focus-visible{outline:3px solid #5972f1;outline-offset:3px}
+.skip-to-content{position:fixed;top:12px;left:12px;z-index:1000;transform:translateY(calc(-100% - 16px));background:#101a32;color:#fff;border-color:#fff}
+.skip-to-content:focus{transform:none;background:#101a32;color:#fff}
+.skip-to-content:focus-visible{outline:3px solid #91a7ff;outline-offset:3px}
 main{padding-block:clamp(22px,4vw,48px) 56px}
 .hero{min-height:235px;display:grid;justify-items:start;align-content:center;background:linear-gradient(115deg,#142243 12%,#243b85 73%,#334ca7);color:#fff;border-radius:22px;padding:clamp(24px,5vw,55px);position:relative;overflow:hidden;isolation:isolate;box-shadow:var(--shadow)}
 .hero::after{content:"";position:absolute;inset:-60% -15% -80% 57%;background:repeating-radial-gradient(ellipse at center,transparent 0 23px,#9ab4ff35 24px 25px,transparent 26px 46px);transform:rotate(-23deg);z-index:-1;pointer-events:none}
@@ -289,6 +292,7 @@ header nav button:last-child:not([aria-current=true]){border-color:transparent}
 @media(min-width:1000px){body:has(#exam-device-panel:not([hidden])) main { width:calc(100% - 224px); margin-left:0; }}
 @media(max-width:999px){#exam-device-panel { position:relative; inset:auto; width:auto; margin:12px 16px; }}
 </style>
+<button type="button" class="skip-to-content" onclick="document.getElementById('main').focus()">Skip to main content</button>
 <header><div><div class="brand"><span class="quiznexa-logo" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" width="40" height="40" viewBox="0 0 40 40"><defs><linearGradient id="g" x2="1" y2="1" gradientUnits="objectBoundingBox"><stop stop-color="#526dff"/><stop offset="1" stop-color="#2839b5"/></linearGradient></defs><rect width="40" height="40" rx="11" fill="url(#g)"/><circle cx="18.5" cy="18.5" r="9" fill="none" stroke="white" stroke-width="3.5"/><path d="m22 22 8 8" stroke="#b8f5dd" stroke-width="3.5" stroke-linecap="round"/></svg></span>Quiznexa</div><nav aria-label="Workspace"></nav><div class="header-controls"><button type="button" id="theme-toggle" class="theme-toggle" aria-label="Dark mode" aria-pressed="false" title="Switch to dark mode"><span aria-hidden="true">☾</span></button><button type="button" id="header-account" class="header-account" hidden></button><button type="button" id="header-session" class="header-session" hidden></button></div></div></header><script>
 {
   const root = document.documentElement;
@@ -320,7 +324,7 @@ header nav button:last-child:not([aria-current=true]){border-color:transparent}
   <button id="exam-device-sound" type="button">Play test sound</button>
   <p id="exam-device-sound-message" role="status"></p>
 </aside>
-<aside id="portal-notice" class="student-management-section" role="status" hidden></aside><main id="main"></main><footer class="actions" style="text-align:center;padding:0 16px 24px"><a id="portal-support-email" hidden>Contact support</a></footer><dialog id="editor"></dialog>
+<aside id="portal-notice" class="student-management-section" role="status" hidden></aside><main id="main" tabindex="-1"></main><footer class="actions" style="text-align:center;padding:0 16px 24px"><a id="portal-support-email" hidden>Contact support</a></footer><dialog id="editor"></dialog>
 <svg id="student-watermark" aria-hidden="true" focusable="false" hidden>
   <defs>
     <pattern id="student-watermark-tiles" width="300" height="108" patternUnits="userSpaceOnUse" patternTransform="rotate(-24)">
