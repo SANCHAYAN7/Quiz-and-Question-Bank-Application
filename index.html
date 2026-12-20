@@ -2764,7 +2764,9 @@ async function recognizeProfileCard(card, student, closeups = {}) {
 function chooseCardPortrait(source, options = {}) {
   const modal = document.createElement('dialog');
   modal.className = 'id-scan-dialog';
-  modal.innerHTML = `<h2>${esc(options.title || 'Crop the ID portrait')}</h2><p>${esc(options.instruction || 'Tap the center of the portrait on the card. Adjust the crop size.')}</p>
+  modal.setAttribute('aria-labelledby', 'id-crop-title');
+  modal.setAttribute('aria-describedby', 'id-crop-instructions');
+  modal.innerHTML = `<h2 id="id-crop-title">${esc(options.title || 'Crop the ID portrait')}</h2><p id="id-crop-instructions">${esc(options.instruction || 'Tap the center of the portrait on the card. Adjust the crop size.')}</p>
     <div style="position:relative"><img alt="Captured ID card" style="display:block;width:100%"><span aria-hidden="true" style="position:absolute;border:3px solid #21c063;pointer-events:none"></span></div>
     <label>Crop size <input type="range" min="6" max="85" value="${options.size || 35}"></label>
     <div class="row actions"><button type="button" class="primary">${esc(options.action || 'Use portrait')}</button><button type="button" data-cancel>Cancel</button></div>`;
