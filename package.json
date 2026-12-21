@@ -1,0 +1,10 @@
+{
+  "name": "quiznexa",
+  "private": true,
+  "scripts": {
+    "test": "node tests/scheduled_exam_resume.test.js && node tests/scheduled_exam_resume_flow.test.js"
+  },
+  "devDependencies": {
+    "linkedom": "0.18.12"
+  }
+}
