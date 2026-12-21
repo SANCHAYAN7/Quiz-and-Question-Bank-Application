@@ -6479,7 +6479,7 @@ function scheduledExamsView() {
           visible=rows.filter(row=>[row.full_name,row.student_id].some(value=>String(value??'').toLowerCase().includes(term))&&(!status||stateOf(row)===status));
           count.textContent=visible.length+' of '+rows.length+' attempts';
           download.disabled=!visible.length;
-          table.innerHTML=visible.length?`<div class="tablewrap"><table><thead><tr><th>Student</th><th>Set</th><th>Score</th><th>Submitted (IST)</th><th>Answers</th></tr></thead>
+          table.innerHTML=visible.length?`<div class="tablewrap" tabindex="0" role="region" aria-label="Exam results table"><table><thead><tr><th>Student</th><th>Set</th><th>Score</th><th>Submitted (IST)</th><th>Answers</th></tr></thead>
         <tbody>${visible.map(row=>`<tr><td>${esc(row.full_name)} · ${esc(row.student_id)}</td>
           <td>${esc(row.set_label||'—')}</td><td>${row.pending_draft?'Awaiting teacher acceptance':row.score+'/'+row.total+(row.needs_grading?' · grading pending':'')}</td>
           <td>${row.submitted_at?esc(date(row.submitted_at)):'—'}</td><td>${row.pending_draft?'<button type="button" data-review-attempt="'+esc(row.attempt_id)+'">Review saved answers</button>':row.set_label?'<button type="button" data-review-attempt="'+esc(row.attempt_id)+'">'+(row.needs_grading?'Mark answers':'View answers')+'</button>':'—'}</td></tr>`).join('')}</tbody></table></div>`:'<p>No attempts match these filters.</p>';
