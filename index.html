@@ -6580,7 +6580,7 @@ function scheduledExamsView() {
 
 function scheduledExamJoin(exam) {
   if (!requireExamReadiness('Scheduled exams')) return;
-  const savedAttempt=scheduledAttemptState(exam.id);
+  let savedAttempt=scheduledAttemptState(exam.id);
   main.innerHTML = `<section class="card narrow"><h1>${esc(exam.title)}</h1>
     <form class="actions"><label>4-digit exam code <input name="code" type="password" inputmode="numeric" minlength="4" maxlength="4" pattern="[0-9]{4}" autocomplete="off" required></label>
     <button class="primary actions">${savedAttempt?'Resume exam':'Verify ID and start'}</button>
@@ -6608,15 +6608,26 @@ function scheduledExamJoin(exam) {
         verifiedAttempt = attemptId;
       }
       if (!await startExamCamera(form)) return;
+      if (!form.isConnected) {stopExamCamera();return;}
+      // A start request can commit on the server even if its response never arrives.
+      // Preserve the verified attempt in this tab before sending that request.
+      const recovery=savedAttempt?.attemptId===attemptId?savedAttempt:null;
+      try {
+        rememberScheduledAttempt(exam.id,attemptId,recovery?.answers||[],recovery?.index||0);
+        if (scheduledAttemptId(exam.id)!==attemptId) throw Error('Recovery state unavailable.');
+      } catch {
+        throw Error('This browser could not save exam recovery information. Enable session storage and retry before starting.');
+      }
+      status.textContent = 'Starting exam…';
       const assigned = await scheduledExamAction('start',{schedule_id:exam.id,attempt_id:attemptId,code});
       if (!form.isConnected) {stopExamCamera();return;}
       const items = assigned.questions;
       if (!Array.isArray(items) || !items.length) throw Error('No exam questions were assigned. Try again.');
       const deadline = Date.now()+Math.max(0,Date.parse(assigned.closes_at)-Date.parse(assigned.server_time));
-      const answers=scheduledResumeAnswers(items,savedAttempt);
-      const index=Math.max(0,Math.min(items.length-1,savedAttempt?.index||0));
-      session={attemptId,scheduleId:exam.id,deadline,items,subject:exam.title,setLabel:assigned.set_label,answers,index,end:deadline};
+      const answers=scheduledResumeAnswers(items,recovery);
+      const index=Math.max(0,Math.min(items.length-1,recovery?.index||0));
       rememberScheduledAttempt(exam.id,attemptId,answers,index);
+      session={attemptId,scheduleId:exam.id,deadline,items,subject:exam.title,setLabel:assigned.set_label,answers,index,end:deadline};
       showQuestion();
       if (session && examCamera) {
         timer=setInterval(tick,250);
@@ -6624,7 +6635,15 @@ function scheduledExamJoin(exam) {
       }
     } catch (error) {
       stopExamCamera();
-      if (/scan your student ID again/i.test(error.message)) verifiedAttempt = null;
+      if (/scan your student ID again/i.test(error.message)) {
+        // The server explicitly rejected the identity check. Do not keep an expired
+        // verification or reuse its saved answers with a newly generated attempt ID.
+        verifiedAttempt=null;
+        savedAttempt=null;
+        try {
+          if (scheduledAttemptId(exam.id)===attemptId) forgetScheduledAttempt(exam.id);
+        } catch {}
+      }
       if (form.isConnected) status.textContent = error.message;
     } finally {
       joining = false;
