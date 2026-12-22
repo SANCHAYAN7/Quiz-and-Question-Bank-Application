@@ -4974,9 +4974,20 @@ function saveScheduledDraft(attempt,keepalive=false) {
   return scheduledExamAction('draft',{
     schedule_id:attempt.scheduleId,attempt_id:attempt.attemptId,revision,answers:[...attempt.answers],
   },keepalive).then(()=>{
+    clearTimeout(attempt.draftRetryTimer);
+    attempt.draftRetryTimer=null;
     attempt.savedRevision=Math.max(attempt.savedRevision||0,revision);
     return true;
-  }).catch(()=>false);
+  }).catch(error=>{
+    const retryable=!Number.isFinite(error?.status)||error.status===408||error.status===429||error.status>=500;
+    if (retryable && session===attempt && Date.now()<attempt.deadline && !attempt.draftRetryTimer) {
+      attempt.draftRetryTimer=setTimeout(()=>{
+        attempt.draftRetryTimer=null;
+        void saveScheduledDraft(attempt);
+      },1000);
+    }
+    return false;
+  });
 }
 function queueScheduledDraft() {
   const attempt=session;
@@ -5001,6 +5012,7 @@ async function endHostedExam(afterExit,timedOut=false) {
   const attempt = session;
   session = null;
   clearInterval(timer);
+  clearTimeout(attempt.draftRetryTimer);
   stopExamCamera();
   const saved=await saveScheduledDraft(attempt,true);
   if (attempt.scheduleId) forgetScheduledAttempt(attempt.scheduleId);
@@ -6670,7 +6682,7 @@ function showQuestion(){if(examCamera&&!teacher&&session.attemptId){if(!examCame
 function choose(answer){session.answers[session.index]=answer;queueScheduledDraft();document.querySelectorAll('.option').forEach((el,i)=>el.setAttribute('aria-pressed',i+1===answer))}
 function previousQuestion(){if(session.index<=0)return;session.index--;if(session.scheduleId)rememberScheduledAttempt(session.scheduleId,session.attemptId,session.answers,session.index);showQuestion()}
 function advance(){if(session.index+1===session.items.length)finish();else{session.index++;if(session.scheduleId)rememberScheduledAttempt(session.scheduleId,session.attemptId,session.answers,session.index);showQuestion()}}
-async function finish(){if(!session||(session.paused&&(!session.deadline||Date.now()<session.deadline)))return;const s=session;session=null;clearInterval(timer);stopExamCamera();if(hosted){clearTimeout(s.draftTimer);showExamSubmission(s);return;}const total=s.items.length,score=s.items.filter((q,i)=>q.correct===s.answers[i]).length;main.innerHTML='<p>Saving result…</p>';let saveMessage = '';if(!hosted||authToken){try{await post('/result',{subject:s.subject,total,score});await load()}catch{saveMessage='<p>Your score could not be saved.</p>'}}else{saveMessage='<p><button onclick="route(\'Sign in\')">Sign in</button> to save future scores.</p>'}main.innerHTML=`<section class="hero"><h1>${score} / ${total}</h1><p>${pct({total,score})}% correct · ${total-score} incorrect or skipped</p><button class="primary" onclick="route('Setup')">Practice again</button></section>${saveMessage}<h2 class="actions">Answer review</h2>${s.items.map((q,i)=>`<article class="card question"><span class="tag">${s.answers[i]===q.correct?'Correct':s.answers[i]?'Incorrect':'Skipped'}</span><h3>${esc(q.prompt)}</h3><p>Your answer: ${s.answers[i]?esc(q[keys[s.answers[i]-1]]):'Skipped'}</p><p>Correct answer: ${esc(q[keys[q.correct-1]])}</p></article>`).join('')}`}
+async function finish(){if(!session||(session.paused&&(!session.deadline||Date.now()<session.deadline)))return;const s=session;session=null;clearInterval(timer);stopExamCamera();if(hosted){clearTimeout(s.draftTimer);clearTimeout(s.draftRetryTimer);showExamSubmission(s);return;}const total=s.items.length,score=s.items.filter((q,i)=>q.correct===s.answers[i]).length;main.innerHTML='<p>Saving result…</p>';let saveMessage = '';if(!hosted||authToken){try{await post('/result',{subject:s.subject,total,score});await load()}catch{saveMessage='<p>Your score could not be saved.</p>'}}else{saveMessage='<p><button onclick="route(\'Sign in\')">Sign in</button> to save future scores.</p>'}main.innerHTML=`<section class="hero"><h1>${score} / ${total}</h1><p>${pct({total,score})}% correct · ${total-score} incorrect or skipped</p><button class="primary" onclick="route('Setup')">Practice again</button></section>${saveMessage}<h2 class="actions">Answer review</h2>${s.items.map((q,i)=>`<article class="card question"><span class="tag">${s.answers[i]===q.correct?'Correct':s.answers[i]?'Incorrect':'Skipped'}</span><h3>${esc(q.prompt)}</h3><p>Your answer: ${s.answers[i]?esc(q[keys[s.answers[i]-1]]):'Skipped'}</p><p>Correct answer: ${esc(q[keys[q.correct-1]])}</p></article>`).join('')}`}
 async function loadTeacherReport(view) {
   if (!hosted) return view();
   if (!teacher || !authToken) return route('Overview');
