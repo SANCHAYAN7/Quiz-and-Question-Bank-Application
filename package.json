@@ -2,7 +2,7 @@
   "name": "quiznexa",
   "private": true,
   "scripts": {
-    "test": "node tests/scheduled_exam_resume.test.js && node tests/scheduled_exam_resume_flow.test.js && node tests/scheduled_exam_autosave.test.js && node tests/hosted_exam_exit.test.js && node tests/scheduled_exam_autosave_retry.test.js && node --test tests/schema_fingerprint.test.mjs"
+    "test": "node tests/scheduled_exam_resume.test.js && node tests/scheduled_exam_resume_flow.test.js && node tests/scheduled_exam_autosave.test.js && node tests/hosted_exam_exit.test.js && node tests/scheduled_exam_autosave_retry.test.js && node --test tests/schema_fingerprint.test.mjs && node --test tests/private_migration_replay.test.mjs"
   },
   "devDependencies": {
     "linkedom": "0.18.12"
