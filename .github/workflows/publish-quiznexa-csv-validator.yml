@@ -1,0 +1,52 @@
+name: Publish Quiznexa CSV Validator
+
+on:
+  push:
+    branches: [main, package/quiznexa-csv-validator]
+    paths:
+      - 'packages/quiznexa-csv-validator/**'
+      - '.github/workflows/publish-quiznexa-csv-validator.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: quiznexa-csv-validator-package
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: packages/quiznexa-csv-validator
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Configure Node and GitHub Packages
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: '22'
+          registry-url: 'https://npm.pkg.github.com'
+          scope: '@sanchayan7'
+      - name: Test parser and command-line usage
+        run: npm test
+      - name: Verify package contains only intended files
+        run: |
+          npm pack --dry-run --json > /tmp/quiznexa-package.json
+          node -e 'const a=require("/tmp/quiznexa-package.json")[0].files.map(x=>x.path).sort();const e=["README.md","cli.js","index.js","package.json"].sort();if(JSON.stringify(a)!==JSON.stringify(e))throw Error("Unexpected package files: "+a.join(", "));console.log("Verified package contents.")'
+      - name: Publish new version to GitHub Packages
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          NAME=$(node -p "require('./package.json').name")
+          VERSION=$(node -p "require('./package.json').version")
+          if npm view "$NAME@$VERSION" version --registry=https://npm.pkg.github.com >/dev/null 2>&1; then
+            echo "$NAME@$VERSION is already published."
+          else
+            npm publish --registry=https://npm.pkg.github.com
+          fi
