@@ -59,3 +59,29 @@ PGPASSWORD=postgres psql -h 127.0.0.1 -p 54322 -U postgres -d postgres -X -v ON_
 ```
 
 Run the schema-fingerprint query against the disposable database, compare with the read-only production fingerprint privately, and continue the user-flow tests in the previous checklist. Do not publish historical SQL, set fake history IDs, run or repair migrations in production, or bypass Vercel checks merely because version inventories match. The active repository migration files are intentionally untouched until a reviewed, equivalent reconstruction can be safely published or synchronized through a private migration source.
+
+## Standalone PostgreSQL rehearsal (no Docker or remote project)
+
+A narrower fallback is available when the official local Supabase stack cannot run. Use **only reviewed, prepared private history**, never an unreviewed SQL export. Obtain a trusted local PostgreSQL 17 distribution with `initdb`, `postgres`, pgcrypto, uuid-ossp and pg_stat_statements. The runner creates a new mode-0700 temporary cluster, uses the standalone backend with no listening socket or database URL, and never connects to hosted Supabase. The separate minimal Auth tables and synthetic JWT functions deliberately model only the application dependencies; they are not GoTrue/Auth or the complete Supabase platform. The fixture mirrors the observed public default grants so the migration revocations can be tested rather than assumed.
+
+```sh
+node scripts/rehearse-private-postgres.mjs /local/postgres/bin /private/rehearsal /private/versions.json
+```
+
+The runner verifies matching migration versions and the four known seed omission markers, rejects still-present known seed statements, replays the files in order, runs both SQL smoke tests and writes a local fingerprint JSON. It does not print raw SQL or logs; keep the resulting private temporary directory secure and remove it after reviewing the results. It executes the reviewed SQL locally as the disposable database superuser: review every statement first, including external-capability commands and any lingering personal data. Omission markers are not a general sanitizer. See the [PostgreSQL 17 standalone-mode reference](https://www.postgresql.org/docs/17/app-postgres.html#APP-POSTGRES-SINGLE-USER).
+
+The new `tests/migration_scheduled_exam_flow.sql` exercises the actual scheduled-exam RPC under the authenticated role with synthetic college teacher and student accounts. It refuses to run without an explicit replay marker **and empty** Auth/roster/schedules, checks MFA, college scope, wrong/correct code, unavailable early start, identity-check requirement, question loading without answer keys, same-attempt resume, different-attempt denial, monotonic draft revisions, explicit submission, repeat-attempt rejection, cancellation and teacher results. The transaction rolls back. It tests backend decisions with synthetic claims, not real tokens, ID photos or media permissions. In a separate disposable full local Supabase instance only:
+
+```sh
+PGOPTIONS='-c quiznexa.replay_fixture=isolated' PGPASSWORD=postgres psql -h 127.0.0.1 -p 54322 -U postgres -d postgres -X -v ON_ERROR_STOP=1 -f tests/migration_scheduled_exam_flow.sql
+```
+
+### Verified findings — 22 December 2026
+
+- Read-only production catalog confirmed PostgreSQL **17.12** and 44 applied versions; the public main branch still contains 15 active migration files. No production write or new project was made.
+- Replayed the private, reviewed 44-version candidate successfully on PostgreSQL 17.12 (29 application tables). The four seed/backfill statements remained omitted. Existing replay RLS and direct-grant smoke checks passed. The synthetic scheduled-exam flow passed; the same test without the explicit local marker was refused, and fixture rows were rolled back.
+- A first minimal fixture without Supabase-shaped default privileges exposed grant differences; with observed public default privileges modeled before replay, **10 of 13** catalog fingerprint categories matched exactly, including schema/relations, 198 columns, 110 constraints, 57 indexes, 5 sequences, RLS policies, triggers and relation/column grants.
+- Investigated the remaining three differences read-only. All **32 application routine definitions** and **91 application routine grants** match exactly when the platform-managed `public.rls_auto_enable()` helper is excluded (production has the extra helper and 5 additional grant entries). Production also has the platform `supabase_vault` extension that is not present in the standalone fixture. The actual production catalog includes the enabled `ensure_rls` event trigger; do not remove managed objects to force matching fingerprints.
+- These are strong application-schema and RPC results, **not a verified full Supabase replay**. The full Auth/Storage/Realtime configuration, platform-managed RLS event trigger, Vault, Edge Functions, data backfills and production migration-history identity still require a clean, private Supabase-stack rehearsal and review. The public repository must not receive recovered SQL with personal values or credential material.
+
+Next: complete the full private-stack comparison with platform-managed components present, review safe historical data omission/backfill and private migration storage strategy, then review a release procedure including backup/rollback before history reconciliation. Never mark unrelated versions applied, publish private history, bypass a failed deployment check, or promote an unverified build.
