@@ -52,6 +52,15 @@ context.session = {
   assert.equal(context.session.savedRevision, 10_000);
   assert.equal(context.session.draftRetryTimer, null);
 
+  context.session = {...context.session, draftRevision:10_001, savedRevision:10_000};
+  context.scheduledExamAction = async () => {
+    const error = new Error('not allowed');
+    error.status = 403;
+    throw error;
+  };
+  assert.equal(await vm.runInContext('saveScheduledDraft(session)', context), false);
+  assert.equal(timers.length, 1, 'permanent authorization failures are not retried');
+
   console.log('PASS scheduled exam autosave network retry');
 })().catch(error => {
   console.error(error);
