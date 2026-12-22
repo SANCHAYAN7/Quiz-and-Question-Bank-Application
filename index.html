@@ -4983,7 +4983,9 @@ function queueScheduledDraft() {
   if (!attempt?.scheduleId) return;
   rememberScheduledAttempt(attempt.scheduleId,attempt.attemptId,attempt.answers,attempt.index);
   attempt.draftRevision=Math.max(Date.now(),(attempt.draftRevision||0)+1);
-  if (!attempt.draftTimer) attempt.draftTimer=setTimeout(()=>void saveScheduledDraft(attempt),350);
+  const remaining=attempt.deadline-Date.now();
+  const delay=Number.isFinite(remaining)&&remaining<=1000?0:350;
+  if (!attempt.draftTimer) attempt.draftTimer=setTimeout(()=>void saveScheduledDraft(attempt),delay);
 }
 
 function submitHostedExam(attempt) {
