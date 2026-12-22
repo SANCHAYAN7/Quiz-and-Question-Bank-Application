@@ -4978,8 +4978,9 @@ function saveScheduledDraft(attempt,keepalive=false) {
     attempt.draftRetryTimer=null;
     attempt.savedRevision=Math.max(attempt.savedRevision||0,revision);
     return true;
-  }).catch(()=>{
-    if (session===attempt && Date.now()<attempt.deadline && !attempt.draftRetryTimer) {
+  }).catch(error=>{
+    const retryable=!Number.isFinite(error?.status)||error.status===408||error.status===429||error.status>=500;
+    if (retryable && session===attempt && Date.now()<attempt.deadline && !attempt.draftRetryTimer) {
       attempt.draftRetryTimer=setTimeout(()=>{
         attempt.draftRetryTimer=null;
         void saveScheduledDraft(attempt);
