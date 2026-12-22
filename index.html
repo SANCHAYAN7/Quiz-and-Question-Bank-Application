@@ -5013,7 +5013,9 @@ async function endHostedExam(afterExit,timedOut=false) {
 }
 
 function exitHostedExam() {
-  if (session && hosted && authToken && !teacher) endHostedExam();
+  if (!session || !hosted || !authToken || teacher) return;
+  if (session.paused) endHostedExam();
+  else void finish();
 }
 
 function showExamSubmission(attempt, afterSubmit) {
