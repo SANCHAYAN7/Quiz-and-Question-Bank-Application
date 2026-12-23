@@ -6295,6 +6295,7 @@ function scheduledExamsView() {
       <span data-student-popup-status role="status"></span>
     </div>`}
     <div class="row spread actions"><h2>Exam schedule</h2><button type="button" data-refresh-schedule>Refresh</button></div>
+    <p class="muted" data-schedule-refresh-status role="status"></p>
     <div class="profile-form-fields">
       <label>Search exams <input type="search" data-exam-search placeholder="Exam name"></label>
       <label>Status <select data-exam-filter><option value="">All exams</option><option value="upcoming">Upcoming</option><option value="open">Open now</option><option value="closed">Closed</option><option value="cancelled">Cancelled</option>${teacher?'':'<option value="submitted">Submitted</option>'}</select></label>
@@ -6317,8 +6318,11 @@ function scheduledExamsView() {
   const resultsPanel = panel.querySelector('[data-scheduled-results]');
   const management = panel.querySelector('[data-scheduled-management]');
   const refreshButton = panel.querySelector('[data-refresh-schedule]');
+  const refreshStatus = panel.querySelector('[data-schedule-refresh-status]');
+  const nextPanel = panel.querySelector('[data-next-exam]');
   let exams = [];
   let resultsRequest = 0;
+  let refreshRequest = 0;
   let refreshTimer;
   let lastList;
   const search=panel.querySelector('[data-exam-search]');
@@ -6326,21 +6330,55 @@ function scheduledExamsView() {
   const count=panel.querySelector('[data-exam-count]');
   const date = value => new Date(value).toLocaleString('en-IN',{timeZone:'Asia/Kolkata'});
   async function refresh() {
+    if (!list.isConnected) return;
+    const request = ++refreshRequest;
+    const active = () => request===refreshRequest && list.isConnected;
     clearTimeout(refreshTimer);
     refreshButton.disabled = true;
+    if (lastList===undefined) refreshStatus.textContent = 'Loading exam schedule…';
     try {
-      exams = await scheduledExamAction('list');
-      if (!list.isConnected) return;
-      const signature = JSON.stringify(exams);
-      if (signature === lastList) return;
-      lastList = signature;
-      renderExams();
+      const rows = await scheduledExamAction('list');
+      if (!active()) return;
+      if (!Array.isArray(rows) || rows.some(exam=>!exam ||
+          typeof exam.id!=='string' || typeof exam.title!=='string' ||
+          !Number.isFinite(Date.parse(exam.opens_at)) || !Number.isFinite(Date.parse(exam.closes_at)) ||
+          !['upcoming','open','closed','cancelled'].includes(exam.state))) {
+        throw Error('Unexpected schedule response. Try again.');
+      }
+      const signature = JSON.stringify(rows);
+      if (signature!==lastList) {
+        exams = rows;
+        lastList = signature;
+        renderExams();
+      }
+      refreshStatus.textContent = '';
     } catch (error) {
-      lastList = undefined;
-      if (list.isConnected) list.textContent = error.message;
+      if (!active()) return;
+      const retryable = !Number.isFinite(error?.status) || error.status===408 || error.status===429 || error.status>=500;
+      const message = error?.message || 'Try again.';
+      if (retryable && lastList!==undefined) {
+        // Keep usable information during a temporary outage, but label it stale.
+        refreshStatus.textContent = 'Could not refresh. Showing last loaded schedule. '+message;
+      } else {
+        exams = [];
+        lastList = undefined;
+        list.replaceChildren();
+        count.textContent = '';
+        if (nextPanel) {nextPanel.hidden = true;nextPanel.replaceChildren();}
+        if (!retryable) {
+          // A rejected request must not keep displaying previously accessible data.
+          resultsRequest++;
+          management.replaceChildren();
+          resultsPanel.replaceChildren();
+        }
+        refreshStatus.textContent = 'Could not load exam schedule. '+message;
+      }
     } finally {
-      refreshButton.disabled = false;
-      if (list.isConnected) refreshTimer = setTimeout(refresh,15000);
+      // A teacher mutation may have started a newer refresh during the poll.
+      if (active()) {
+        refreshButton.disabled = false;
+        refreshTimer = setTimeout(refresh,15000);
+      }
     }
   }
   function renderExams() {
@@ -6350,7 +6388,6 @@ function scheduledExamsView() {
     const visible=exams.filter(exam=>exam.title.toLowerCase().includes(term)&&
       (!state||(state==='submitted'?Boolean(exam.submitted_at):exam.state===state)));
     count.textContent=visible.length+' of '+exams.length+' exams';
-    const nextPanel=panel.querySelector('[data-next-exam]');
     if(nextPanel){
       const next=exams.filter(exam=>exam.state==='upcoming').sort((a,b)=>Date.parse(a.opens_at)-Date.parse(b.opens_at))[0];
       nextPanel.hidden=!next;
@@ -6580,7 +6617,7 @@ function scheduledExamsView() {
 
 function scheduledExamJoin(exam) {
   if (!requireExamReadiness('Scheduled exams')) return;
-  const savedAttempt=scheduledAttemptState(exam.id);
+  let savedAttempt=scheduledAttemptState(exam.id);
   main.innerHTML = `<section class="card narrow"><h1>${esc(exam.title)}</h1>
     <form class="actions"><label>4-digit exam code <input name="code" type="password" inputmode="numeric" minlength="4" maxlength="4" pattern="[0-9]{4}" autocomplete="off" required></label>
     <button class="primary actions">${savedAttempt?'Resume exam':'Verify ID and start'}</button>
@@ -6608,15 +6645,26 @@ function scheduledExamJoin(exam) {
         verifiedAttempt = attemptId;
       }
       if (!await startExamCamera(form)) return;
+      if (!form.isConnected) {stopExamCamera();return;}
+      // A start request can commit on the server even if its response never arrives.
+      // Preserve the verified attempt in this tab before sending that request.
+      const recovery=savedAttempt?.attemptId===attemptId?savedAttempt:null;
+      try {
+        rememberScheduledAttempt(exam.id,attemptId,recovery?.answers||[],recovery?.index||0);
+        if (scheduledAttemptId(exam.id)!==attemptId) throw Error('Recovery state unavailable.');
+      } catch {
+        throw Error('This browser could not save exam recovery information. Enable session storage and retry before starting.');
+      }
+      status.textContent = 'Starting exam…';
       const assigned = await scheduledExamAction('start',{schedule_id:exam.id,attempt_id:attemptId,code});
       if (!form.isConnected) {stopExamCamera();return;}
       const items = assigned.questions;
       if (!Array.isArray(items) || !items.length) throw Error('No exam questions were assigned. Try again.');
       const deadline = Date.now()+Math.max(0,Date.parse(assigned.closes_at)-Date.parse(assigned.server_time));
-      const answers=scheduledResumeAnswers(items,savedAttempt);
-      const index=Math.max(0,Math.min(items.length-1,savedAttempt?.index||0));
-      session={attemptId,scheduleId:exam.id,deadline,items,subject:exam.title,setLabel:assigned.set_label,answers,index,end:deadline};
+      const answers=scheduledResumeAnswers(items,recovery);
+      const index=Math.max(0,Math.min(items.length-1,recovery?.index||0));
       rememberScheduledAttempt(exam.id,attemptId,answers,index);
+      session={attemptId,scheduleId:exam.id,deadline,items,subject:exam.title,setLabel:assigned.set_label,answers,index,end:deadline};
       showQuestion();
       if (session && examCamera) {
         timer=setInterval(tick,250);
@@ -6624,7 +6672,15 @@ function scheduledExamJoin(exam) {
       }
     } catch (error) {
       stopExamCamera();
-      if (/scan your student ID again/i.test(error.message)) verifiedAttempt = null;
+      if (/scan your student ID again/i.test(error.message)) {
+        // The server explicitly rejected the identity check. Do not keep an expired
+        // verification or reuse its saved answers with a newly generated attempt ID.
+        verifiedAttempt=null;
+        savedAttempt=null;
+        try {
+          if (scheduledAttemptId(exam.id)===attemptId) forgetScheduledAttempt(exam.id);
+        } catch {}
+      }
       if (form.isConnected) status.textContent = error.message;
     } finally {
       joining = false;

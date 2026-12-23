@@ -1,0 +1,35 @@
+name: Frontend regression checks
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: frontend-regressions-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  regressions:
+    runs-on: ubuntu-24.04 # Playwright 1.57 supports this runner image
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm test
+      - name: Build Vercel static output
+        run: npm run build:static
+      - name: Install Chromium
+        run: npx --no-install playwright install --with-deps chromium --only-shell
+      - name: Browser smoke tests (synthetic data only)
+        run: npm run test:browser
