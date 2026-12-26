@@ -1673,7 +1673,7 @@ document.addEventListener('visibilitychange', enforceExamWindow);
 window.addEventListener('blur', enforceExamWindow);
 for (const eventName of ['copy', 'cut', 'paste', 'drop']) {
   document.addEventListener(eventName, event => {
-    if (hosted && !teacher) event.preventDefault();
+    if (hosted && !teacher && !platformAdmin) event.preventDefault();
   }, true);
 }
 
@@ -3369,7 +3369,19 @@ async function refreshSupportContact(){
   }catch{}
 }
 
+let adminRecordDestination=null;
+
+async function verifiedAdminOperation(path,method='POST',data) {
+  const generation=authGeneration;
+  const access=await supabase('/rest/v1/rpc/quiz_college_access',{method:'POST',body:'{}'});
+  if(access?.platform_admin!==true||generation!==authGeneration||!authToken){
+    throw Error('Sign in with your administrator authenticator to continue.');
+  }
+  return supabase(path,{method,...(data===undefined?{}:{body:JSON.stringify(data)})});
+}
+
 async function platformBackendView() {
+  if(!platformAdmin||!authToken)return route('Sign in');
   const supabaseDashboard='https://supabase.com/dashboard/project/mvaslgwhipwlonmpntuv';
   const vercelDashboard='https://vercel.com/sanchayan7s-projects/quiznexa';
   const groups=[
@@ -3391,7 +3403,7 @@ async function platformBackendView() {
     ]},
   ];
   main.innerHTML=`<section class="card"><h1>Backend Console</h1>
-    <p>Open the service dashboards in a new tab. Sign in to each service with your authorized account.</p>
+    <p>Manage Quiznexa records and account security with your Admin session.</p>
     <p class="actions" data-backend-status role="status">Checking Supabase access…</p>
     <section class="student-management-section actions"><div class="row spread"><h2>Website settings</h2>
       <button type="button" data-admin-records>Manage colleges, teachers and students</button></div>
@@ -3409,12 +3421,110 @@ async function platformBackendView() {
         </form>`).join('')}
       </div>
     </section>
+    <section class="student-management-section actions" aria-labelledby="admin-data-title">
+      <h2 id="admin-data-title">Application data</h2>
+      <label>College <select data-console-college disabled><option value="">Choose a college</option></select></label>
+      <div class="row actions">
+        <button type="button" data-console-record="overview" disabled>Edit college profile</button>
+        <button type="button" data-console-record="teachers" disabled>Manage teachers</button>
+        <button type="button" data-console-record="students" disabled>Manage students</button>
+        <button type="button" data-console-record="exams" disabled>Manage exams and results</button>
+        <button type="button" data-console-record="activity" disabled>Open activity log</button>
+      </div>
+      <p role="status" data-console-record-status></p>
+      <div data-console-summary></div>
+    </section>
+    <section class="student-management-section actions" aria-labelledby="admin-security-title">
+      <h2 id="admin-security-title">Admin account security</h2>
+      <p data-admin-mfa role="status">Checking authenticator status…</p>
+      <form data-admin-own-password>
+        <div class="profile-form-fields">
+          <label>Current password <input type="password" name="current" autocomplete="current-password" required></label>
+          <label>New password <input type="password" name="password" autocomplete="new-password" minlength="12" maxlength="72" required></label>
+          <label>Confirm new password <input type="password" name="confirmation" autocomplete="new-password" minlength="12" maxlength="72" required></label>
+        </div>
+        <button class="primary" disabled>Change my password</button><p role="status"></p>
+      </form>
+      <button type="button" data-admin-session-revoke disabled>Sign out other devices</button>
+      <p>Existing access tokens may work until they expire.</p>
+      <p role="status" data-admin-session-status></p>
+    </section>
+    <details class="student-management-section actions"><summary>Provider dashboards</summary>
     ${groups.map(group=>`<section class="actions"><h2>${esc(group.title)}</h2><div class="student-blocks">
       ${group.links.map(([title,description,url])=>`<a class="button student-management-section backend-console-link" href="${esc(url)}" target="_blank" rel="noopener noreferrer">
         <strong>${esc(title)}</strong><small>${esc(description)}</small></a>`).join('')}
-    </div></section>`).join('')}</section>`;
-  const status=main.querySelector('[data-backend-status]');
+    </div></section>`).join('')}</details></section>`;
+  const consolePanel=main.firstElementChild;
+  const status=consolePanel.querySelector('[data-backend-status]');
   main.querySelector('[data-admin-records]').onclick=()=>route('Platform Admin');
+  const collegeSelect=consolePanel.querySelector('[data-console-college]');
+  const collegeStatus=consolePanel.querySelector('[data-console-record-status]');
+  const summary=consolePanel.querySelector('[data-console-summary]');
+  const recordButtons=[...consolePanel.querySelectorAll('[data-console-record]')];
+  let collegeRequest=0;
+  collegeSelect.onchange=async()=>{
+    const request=++collegeRequest;
+    const college=collegeSelect.value;
+    summary.replaceChildren();
+    collegeStatus.textContent=college?'Loading college records…':'';
+    for(const button of recordButtons)button.disabled=!college;
+    if(!college)return;
+    try{
+      const data=await verifiedAdminOperation('/rest/v1/rpc/quiz_platform_college_overview','POST',
+        {p_college_id:college,p_exam_id:null});
+      if(!consolePanel.isConnected||request!==collegeRequest)return;
+      collegeStatus.textContent='';
+      const exams=data.exams.slice(0,10), activity=data.activity.slice(0,10);
+      summary.innerHTML=`<p>${esc(data.student_count)} student memberships · ${esc(data.teachers.length)} teacher memberships</p>
+        <h3>Recent exams</h3>${exams.length?`<ul>${exams.map(exam=>`<li>${esc(exam.title)} · ${esc(noticeTime(exam.opens_at))}${exam.cancelled_at?' · Cancelled':''}</li>`).join('')}</ul>`:'<p>No scheduled exams.</p>'}
+        <h3>Recent activity</h3>${activity.length?`<ul>${activity.map(entry=>`<li>${esc(entry.event)} · ${esc(noticeTime(entry.recorded_at))}${entry.actor_email?' · '+esc(entry.actor_email):''}</li>`).join('')}</ul>`:'<p>No audit events.</p>'}`;
+    }catch(error){
+      if(consolePanel.isConnected&&request===collegeRequest)collegeStatus.textContent=error.message;
+    }
+  };
+  for(const button of recordButtons)button.onclick=()=>{
+    if(!collegeSelect.value)return;
+    adminRecordDestination={college:collegeSelect.value,tab:button.dataset.consoleRecord};
+    route('Platform Admin');
+  };
+  const ownPassword=consolePanel.querySelector('[data-admin-own-password]');
+  const changeButton=ownPassword.querySelector('button');
+  const changeStatus=ownPassword.querySelector('[role="status"]');
+  const revokeButton=consolePanel.querySelector('[data-admin-session-revoke]');
+  const revokeStatus=consolePanel.querySelector('[data-admin-session-status]');
+  const mfaStatus=consolePanel.querySelector('[data-admin-mfa]');
+  void verifiedAdminOperation('/auth/v1/user','GET').then(account=>{
+    if(!consolePanel.isConnected)return;
+    const verified=(account?.factors||[]).some(f=>f.factor_type==='totp'&&f.status==='verified');
+    mfaStatus.textContent=verified?'Authenticator active. This session passed MFA.':'No verified authenticator found. Sign in again to verify this account.';
+    changeButton.disabled=revokeButton.disabled=!verified;
+  }).catch(error=>{if(consolePanel.isConnected)mfaStatus.textContent=error.message;});
+  ownPassword.onsubmit=async event=>{
+    event.preventDefault();
+    if(changeButton.disabled)return;
+    const {current,password,confirmation}=Object.fromEntries(new FormData(ownPassword));
+    if(password!==confirmation||password===current||password.trim().length<12||new TextEncoder().encode(password).length>72){
+      changeStatus.textContent='Enter a different password of at least 12 characters and up to 72 UTF-8 bytes, then repeat it exactly.';
+      return;
+    }
+    changeButton.disabled=true;
+    changeStatus.textContent='Changing password…';
+    try{
+      await verifiedAdminOperation('/auth/v1/user','PUT',{current_password:current,password});
+      changeStatus.textContent='Password changed.';
+    }catch(error){changeStatus.textContent=error.message;}
+    finally{ownPassword.reset();changeButton.disabled=false;}
+  };
+  revokeButton.onclick=async()=>{
+    if(revokeButton.disabled||!confirm('Sign out your other Admin sessions?'))return;
+    revokeButton.disabled=true;
+    revokeStatus.textContent='Signing out other devices…';
+    try{
+      await verifiedAdminOperation('/auth/v1/logout?scope=others');
+      revokeStatus.textContent='Refresh tokens for other sessions revoked.';
+    }catch(error){revokeStatus.textContent=error.message;}
+    finally{revokeButton.disabled=false;}
+  };
   const defaultsForm=main.querySelector('[data-site-defaults]');
   const defaultsStatus=defaultsForm.querySelector('[role="status"]');
   const defaultsButton=defaultsForm.querySelector('button');
@@ -3463,13 +3573,18 @@ async function platformBackendView() {
     const data=await supabase('/rest/v1/rpc/quiz_platform_manage',{
       method:'POST',body:JSON.stringify({p_action:'list',p_data:{}}),
     });
-    if(status.isConnected)status.textContent='Supabase connected · '+data.colleges.length+' colleges · '+new Set(data.teachers.filter(t=>t.active).map(t=>t.user_id)).size+' active teachers';
+    if(!status.isConnected)return;
+    status.textContent='Supabase connected · '+data.colleges.length+' colleges · '+new Set(data.teachers.filter(t=>t.active).map(t=>t.user_id)).size+' active teachers';
+    collegeSelect.replaceChildren(new Option('Choose a college',''),...data.colleges.map(c=>new Option(c.name,c.id)));
+    collegeSelect.disabled=!data.colleges.length;
   } catch(error){
     if(status.isConnected)status.textContent='Could not verify the Supabase connection. '+error.message;
   }
 }
 
 async function platformAdminView() {
+  const destination=adminRecordDestination;
+  adminRecordDestination=null;
   main.innerHTML = `<section class="card"><div class="row spread"><h1>Platform Admin</h1><button type="button" class="primary" data-open-backend>Backend Console</button></div>
     <form data-create-college class="student-management-section actions"><h2>Add college</h2>
       <label>College name <input name="name" maxlength="160" required></label>
@@ -3496,7 +3611,19 @@ async function platformAdminView() {
       <p data-all-student-count class="muted"></p><p data-all-student-status role="status"></p>
       <div data-all-student-list></div>
     </section>
-    <section data-platform-roster class="actions"></section></section>`;
+    <section data-platform-roster class="actions"></section>
+    <dialog data-admin-password aria-labelledby="admin-password-title">
+      <h2 id="admin-password-title">Set account password</h2>
+      <p data-password-account></p>
+      <form data-admin-password-form>
+        <label>New password <input name="password" type="password" autocomplete="new-password" minlength="12" maxlength="72" required></label>
+        <label>Confirm password <input name="password_confirmation" type="password" autocomplete="new-password" minlength="12" maxlength="72" required></label>
+        <p>Use at least 12 characters. The password will replace the current account password.</p>
+        <div class="row actions"><button type="submit" class="primary">Set password</button>
+          <button type="button" data-password-cancel>Cancel</button></div>
+        <p role="status"></p>
+      </form>
+    </dialog></section>`;
   const panel=main.firstElementChild;
   panel.querySelector('[data-open-backend]').onclick=()=>route('Backend Console');
   const list=panel.querySelector('[data-platform-list]');
@@ -3513,6 +3640,50 @@ async function platformAdminView() {
   const allStatus=allStudents.querySelector('[data-all-student-status]');
   const allList=allStudents.querySelector('[data-all-student-list]');
   const allCount=allStudents.querySelector('[data-all-student-count]');
+  const passwordDialog=panel.querySelector('[data-admin-password]');
+  const passwordForm=passwordDialog.querySelector('form');
+  const passwordStatus=passwordDialog.querySelector('[role="status"]');
+  const passwordSubmit=passwordForm.querySelector('[type="submit"]');
+  const passwordCancel=passwordForm.querySelector('[data-password-cancel]');
+  let passwordTarget=null;
+  let passwordBusy=false;
+  function openPasswordDialog(userId,collegeId,label){
+    if(passwordBusy||!userId)return;
+    passwordTarget={user_id:userId,college_id:collegeId??null};
+    passwordForm.reset();
+    passwordSubmit.disabled=false;
+    passwordStatus.textContent='';
+    passwordDialog.querySelector('[data-password-account]').textContent=label;
+    passwordDialog.showModal();
+  }
+  passwordCancel.onclick=()=>passwordDialog.close();
+  passwordDialog.addEventListener('cancel',event=>{if(passwordBusy)event.preventDefault();});
+  passwordDialog.addEventListener('close',()=>{passwordTarget=null;passwordForm.reset();passwordStatus.textContent='';});
+  passwordForm.onsubmit=async event=>{
+    event.preventDefault();
+    if(!passwordTarget||passwordBusy)return;
+    const fields=new FormData(passwordForm);
+    const password=fields.get('password'),confirmation=fields.get('password_confirmation');
+    if(password!==confirmation){passwordStatus.textContent='Passwords do not match.';return;}
+    if(password.trim().length<12||new TextEncoder().encode(password).length>72){
+      passwordStatus.textContent='Use at least 12 characters and at most 72 UTF-8 bytes.';return;
+    }
+    passwordBusy=true;
+    passwordSubmit.disabled=passwordCancel.disabled=true;
+    passwordStatus.textContent='Updating password…';
+    try{
+      await supabase('/functions/v1/quiz-college-password',{
+        method:'POST',body:JSON.stringify({action:'admin-set-password',...passwordTarget,
+          password,password_confirmation:confirmation}),
+      });
+      passwordForm.reset();
+      passwordTarget=null;
+      passwordStatus.textContent='Password updated.';
+    }catch(error){
+      passwordSubmit.disabled=false;
+      passwordStatus.textContent=error.message;
+    }finally{passwordBusy=false;passwordCancel.disabled=false;}
+  };
   let directoryRows=[];
   let directoryBusy=false;
   const selectedStudents=new Set();
@@ -3563,7 +3734,8 @@ async function platformAdminView() {
       <td>${esc(row.full_name)}</td><td>${esc(row.student_id)}</td><td>${esc(row.class_roll??'')}</td><td>${esc(row.makaut_roll??'')}</td><td><code>${esc(row.uid??'')}</code></td>
       <td>${esc(row.college_name??'Unassigned')}${row.membership_active===false?' · Suspended':''}</td>
       <td>${row.college_id?`<button type="button" data-global-open="${index}">Open college</button>`:
-        row.verified_student?`<button type="button" data-global-assign="${index}" ${!allCollege.value||directoryBusy?'disabled':''}>Assign student</button>`:'Login not verified'}</td></tr>`).join('')}</tbody></table></div>`:'<p>No students match these filters.</p>';
+        row.verified_student?`<button type="button" data-global-assign="${index}" ${!allCollege.value||directoryBusy?'disabled':''}>Assign student</button>`:'Login not verified'}
+        ${row.uid&&row.verified_student&&row.membership_active!==false?`<button type="button" data-global-password="${index}">Set password</button>`:''}</td></tr>`).join('')}</tbody></table></div>`:'<p>No students match these filters.</p>';
     allList.onchange=event=>{
       const box=event.target.closest('[data-select-student]');
       if(!box)return;
@@ -3575,6 +3747,12 @@ async function platformAdminView() {
       updateStudentSelection();
     };
     allList.onclick=async event=>{
+      const passwordButton=event.target.closest('[data-global-password]');
+      if(passwordButton){
+        const row=visible[Number(passwordButton.dataset.globalPassword)];
+        if(row)openPasswordDialog(row.uid,row.college_id,'Student: '+row.full_name+' · '+row.student_id);
+        return;
+      }
       const assignButton=event.target.closest('[data-global-assign]');
       const openButton=event.target.closest('[data-global-open]');
       if(openButton){
@@ -3633,7 +3811,8 @@ async function platformAdminView() {
     list.innerHTML=visible.length?visible.map(c=>`<article class="student-management-section actions">
       ${collegeLogo(c.name)}<div class="row spread"><h2>${esc(c.name)}</h2><button type="button" data-roster="${esc(c.id)}" data-college-name="${esc(c.name)}">Student roster</button><button type="button" data-college-details="${esc(c.id)}" data-college-name="${esc(c.name)}">College details</button></div><p>${teachers.filter(t=>t.college_id===c.id&&t.active).length} active teacher accounts · ${teachers.filter(t=>t.college_id===c.id&&!t.active).length} suspended</p>${teachers.filter(t=>t.college_id===c.id).map(t=>`<div class="item row spread">
         <span>${esc(t.email)} · ${t.active?'Active':'Suspended'}</span>
-        ${t.active?`<button type="button" data-recover-teacher="${esc(t.user_id)}" data-college="${esc(c.id)}">Send password recovery</button><span role="status"></span>`:''}
+        ${t.active?`<button type="button" data-recover-teacher="${esc(t.user_id)}" data-college="${esc(c.id)}">Send password recovery</button>
+        <button type="button" data-teacher-password="${esc(t.user_id)}" data-college="${esc(c.id)}" data-label="${esc(t.email)}">Set password</button><span role="status"></span>`:''}
         <button type="button" data-state="${t.active?'suspend-teacher':'reactivate-teacher'}" data-college="${esc(c.id)}" data-user="${esc(t.user_id)}">${t.active?'Suspend':'Reactivate'}</button>
       </div>`).join('')||'<p>No teachers assigned.</p>'}</article>`).join(''):(colleges.length?'<p>No colleges or teachers match your search.</p>':'<p>No colleges added yet.</p>');
   }
@@ -4032,6 +4211,11 @@ async function platformAdminView() {
   list.onclick=async event=>{
     const detail=event.target.closest('[data-college-details]');
     if(detail){await showCollegeDetails(detail.dataset.collegeDetails,detail.dataset.collegeName);return;}
+    const passwordButton=event.target.closest('[data-teacher-password]');
+    if(passwordButton){
+      openPasswordDialog(passwordButton.dataset.teacherPassword,passwordButton.dataset.college,'Teacher: '+passwordButton.dataset.label);
+      return;
+    }
     const recovery=event.target.closest('[data-recover-teacher]');
     if(recovery){
       const status=recovery.parentElement.querySelector('[role="status"]');
@@ -4056,7 +4240,11 @@ async function platformAdminView() {
     } catch(error){window.alert(error.message);}
     finally {button.disabled=false;}
   };
-  try {await refresh();} catch(error){list.textContent=error.message;}
+  try {
+    await refresh();
+    const college=destination&&platformData?.colleges.find(entry=>entry.id===destination.college);
+    if(college&&panel.isConnected)await showCollegeDetails(college.id,college.name,destination.tab);
+  }catch(error){if(panel.isConnected)list.textContent=error.message;}
 }
 
 function studentManagementView() {
