@@ -217,3 +217,67 @@ test('teacher scheduling validates dates and submits a synthetic CSV using IST',
     questions:[{subject:'Math',difficulty:'Easy',prompt:'2 + 2?',a:'2',b:'3',c:'4',d:'5',correct:3}],
   });
 });
+
+test('failed monitoring authorization closes a native Chromium peer but preserves the synthetic exam track',async t=>{
+  const {page}=await fixture(t,null);
+  await page.goto(origin+'/#/sign-in');
+  await page.getByRole('heading',{name:'Sign in to Quiznexa'}).waitFor();
+  await page.evaluate(async()=>{
+    // Synthetic canvas only: never request a real camera or microphone. All
+    // signaling is in this page and both peers use no external ICE servers.
+    const NativePeer=window.RTCPeerConnection;
+    const instructor=new NativePeer({iceServers:[]});
+    instructor.addTransceiver('video',{direction:'recvonly'});
+    await instructor.setLocalDescription(await instructor.createOffer());
+    window.RTCPeerConnection=class extends NativePeer{
+      constructor(){super({iceServers:[]});}
+    };
+    const canvas=document.createElement('canvas');canvas.width=16;canvas.height=16;
+    canvas.getContext('2d').fillRect(0,0,16,16);
+    const stream=canvas.captureStream(1);
+    const track=stream.getVideoTracks()[0];
+    const video=document.createElement('video');
+    const attempt={attemptId:'synthetic-video-attempt',paused:false};
+    const camera={stream,video};
+    let rejectHeartbeat=false,answered=false;
+    const originalMonitor=examMonitor,originalVideoAction=examVideoAction;
+    examMonitor=async(action)=>{
+      if(action!=='heartbeat')throw Error('Unexpected synthetic action');
+      if(rejectHeartbeat)throw Error('Synthetic permission check failure');
+      return {watching:true};
+    };
+    examVideoAction=async(action)=>{
+      if(action==='listen')return {connection:'synthetic-connection',offer:instructor.localDescription.sdp};
+      if(action==='answer'){answered=true;return {ok:true};}
+      throw Error('Unexpected synthetic signaling action');
+    };
+    examCamera=camera;session=attempt;
+    window.monitorFixture={
+      get answered(){return answered;},
+      async fail(){
+        const peer=camera.liveVideoPeer;
+        clearTimeout(camera.monitorTimer);
+        rejectHeartbeat=true;
+        await camera.reportMonitoring();
+        return {state:peer.signalingState,track:track.readyState,paused:attempt.paused,peerCleared:camera.liveVideoPeer===null};
+      },
+      cleanup(){
+        clearTimeout(camera.monitorTimer);
+        stopStudentExamVideo(camera);
+        instructor.close();stream.getTracks().forEach(t=>t.stop());
+        session=null;examCamera=null;
+        window.RTCPeerConnection=NativePeer;
+        examMonitor=originalMonitor;examVideoAction=originalVideoAction;
+        delete window.monitorFixture;
+      },
+    };
+    startExamMonitoring(camera,attempt);
+  });
+  try{
+    await page.waitForFunction(()=>window.monitorFixture?.answered);
+    const outcome=await page.evaluate(()=>window.monitorFixture.fail());
+    assert.deepEqual(outcome,{state:'closed',track:'live',paused:false,peerCleared:true});
+  }finally{
+    await page.evaluate(()=>window.monitorFixture?.cleanup());
+  }
+});
