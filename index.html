@@ -1250,40 +1250,84 @@ async function completeExamIce(peer, description) {
   return peer.localDescription?.sdp;
 }
 
-function stopStudentExamVideo(camera) {
+const examVideoWatchLeaseMs = 12000;
+
+function closeStudentExamPeer(camera) {
   camera.liveVideoPeer?.close();
   camera.liveVideoPeer = null;
   camera.liveVideoId = null;
 }
 
-async function updateStudentExamVideo(camera, attempt, watching) {
-  if (!watching || attempt.paused || document.hidden || typeof RTCPeerConnection !== 'function') {
+function stopStudentExamVideo(camera) {
+  clearTimeout(camera.liveVideoWatchTimer);
+  camera.liveVideoWatchTimer = null;
+  camera.liveVideoWatchUntil = 0;
+  camera.liveVideoWatchGeneration = (camera.liveVideoWatchGeneration || 0) + 1;
+  closeStudentExamPeer(camera);
+}
+
+function studentExamWatchActive(camera, attempt) {
+  return session === attempt && examCamera === camera && !attempt.paused &&
+    !document.hidden && performance.now() < (camera.liveVideoWatchUntil || 0);
+}
+
+function confirmStudentExamWatch(camera, attempt, requestedAt) {
+  // The server considers teacher monitoring presence recent for twelve seconds.
+  // Bound the local grant from request start, not a delayed response arrival.
+  const until = requestedAt + examVideoWatchLeaseMs;
+  if (session !== attempt || examCamera !== camera || attempt.paused ||
+      document.hidden || performance.now() >= until) {
     stopStudentExamVideo(camera);
+    return false;
+  }
+  clearTimeout(camera.liveVideoWatchTimer);
+  camera.liveVideoWatchUntil = until;
+  camera.liveVideoWatchTimer = setTimeout(() => {
+    if (camera.liveVideoWatchUntil === until) stopStudentExamVideo(camera);
+  }, until-performance.now());
+  return true;
+}
+
+async function updateStudentExamVideo(camera, attempt) {
+  if (!studentExamWatchActive(camera,attempt)) {
+    closeStudentExamPeer(camera);
     return;
   }
-  if (camera.liveVideoBusy) return;
+  if (typeof RTCPeerConnection !== 'function' || camera.liveVideoBusy) return;
   camera.liveVideoBusy = true;
+  const generation = camera.liveVideoWatchGeneration || 0;
+  const active = () => (camera.liveVideoWatchGeneration || 0) === generation &&
+    studentExamWatchActive(camera,attempt);
   try {
     const signal = await examVideoAction('listen',attempt.attemptId);
-    if (session !== attempt || examCamera !== camera || attempt.paused || document.hidden) return;
-    if (!signal.connection || signal.connection !== camera.liveVideoId) stopStudentExamVideo(camera);
-    if (!signal.offer || !signal.connection || camera.liveVideoPeer) return;
+    if (!active()) return;
+    if (!signal?.connection || signal.connection !== camera.liveVideoId ||
+        ['failed','closed'].includes(camera.liveVideoPeer?.connectionState)) {
+      closeStudentExamPeer(camera);
+    }
+    if (!signal?.offer || !signal.connection || camera.liveVideoPeer) return;
     const track = camera.stream.getVideoTracks().find(track=>track.readyState==='live');
     if (!track) return;
     const peer = new RTCPeerConnection(examVideoIce);
     camera.liveVideoPeer = peer;
     camera.liveVideoId = signal.connection;
+    const current = () => active() && camera.liveVideoPeer === peer;
     await peer.setRemoteDescription({type:'offer',sdp:signal.offer});
+    if (!current()) return;
     const transceiver = peer.getTransceivers().find(item=>item.receiver.track.kind==='video');
     if (!transceiver) throw Error('Missing video channel.');
     transceiver.direction = 'sendonly';
     await transceiver.sender.replaceTrack(track);
-    const sdp = await completeExamIce(peer,await peer.createAnswer());
-    if (session !== attempt || examCamera !== camera || attempt.paused || camera.liveVideoPeer !== peer || !sdp) return;
+    if (!current()) return;
+    const answer = await peer.createAnswer();
+    if (!current()) return;
+    const sdp = await completeExamIce(peer,answer);
+    if (!current()) return;
+    if (!sdp) throw Error('Missing video answer.');
     const result = await examVideoAction('answer',attempt.attemptId,signal.connection,sdp);
-    if (!result.ok && camera.liveVideoPeer === peer) stopStudentExamVideo(camera);
+    if (!result?.ok && current()) closeStudentExamPeer(camera);
   } catch {
-    stopStudentExamVideo(camera);
+    if (active()) closeStudentExamPeer(camera);
   } finally {
     camera.liveVideoBusy = false;
   }
@@ -1292,17 +1336,18 @@ async function updateStudentExamVideo(camera, attempt, watching) {
 function startExamMonitoring(camera, attempt) {
   if (attempt.monitorStarted) return;
   attempt.monitorStarted = true;
-  let watching = false;
   let busy = false;
   const frame = document.createElement('canvas');
   async function update() {
     if (session !== attempt || examCamera !== camera || busy) return;
     busy = true;
     const phase = attempt.paused ? 'paused' : 'in_progress';
+    const requestedAt = performance.now();
+    const generation = camera.liveVideoWatchGeneration || 0;
     try {
       let photo = null;
       const video = camera.video;
-      if (watching && !attempt.paused && !document.hidden && video.readyState >= 2 && video.videoWidth &&
+      if (studentExamWatchActive(camera,attempt) && video.readyState >= 2 && video.videoWidth &&
           camera.stream.getVideoTracks().some(track => track.readyState === 'live')) {
         const scale = Math.min(1,400/Math.max(video.videoWidth,video.videoHeight));
         frame.width = Math.max(1,Math.round(video.videoWidth*scale));
@@ -1312,10 +1357,17 @@ function startExamMonitoring(camera, attempt) {
         if (image.length<=48000 && safeProfileImage(image)) photo=image;
       }
       const reply = await examMonitor('heartbeat',{p_attempt:attempt.attemptId,p_phase:phase,p_frame:photo});
-      watching = reply.watching;
-      void updateStudentExamVideo(camera,attempt,watching);
+      if (session !== attempt || examCamera !== camera) return;
+      if (generation !== (camera.liveVideoWatchGeneration || 0) ||
+          phase !== 'in_progress' || reply?.watching !== true) {
+        stopStudentExamVideo(camera);
+      } else if (confirmStudentExamWatch(camera,attempt,requestedAt)) {
+        void updateStudentExamVideo(camera,attempt);
+      }
     } catch {
-      watching = false;
+      // Do not stream on a stale or failed authorization check. Keep local
+      // monitoring and the exam itself running so a later heartbeat can recover.
+      stopStudentExamVideo(camera);
     } finally {
       busy = false;
       if (session === attempt && examCamera === camera) {
@@ -1391,9 +1443,18 @@ function teacherLiveExamView() {
         }
       };
       const sdp = await completeExamIce(peer,await peer.createOffer());
-      if (livePeer !== peer || generation !== cameraGeneration || !sdp) return;
-      const acknowledgement = await examVideoAction('offer',attempt,id,sdp);
-      if (!acknowledgement.ok) throw Error('Student camera is not ready.');
+      const current = () => livePeer === peer && generation === cameraGeneration && panel.isConnected;
+      if (!current() || !sdp) return;
+      let acknowledgement;
+      try {
+        acknowledgement = await examVideoAction('offer',attempt,id,sdp);
+      } finally {
+        // Closing the camera before the offer RPC settles can race its server
+        // insert. Close the exact old connection again, never a newer selection.
+        if (!current()) void examVideoAction('close',attempt,id).catch(()=>{});
+      }
+      if (!current()) return;
+      if (!acknowledgement?.ok) throw Error('Student camera is not ready.');
       async function receive() {
         if (livePeer !== peer || !panel.isConnected) return;
         try {
