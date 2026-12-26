@@ -29,7 +29,59 @@ Deno.serve(async request => {
     method:'POST',headers:caller,body:JSON.stringify(body),
   });
   try {
-    const {action,college_id,user_id}=await request.json();
+    const payload=await request.json();
+    const {action,college_id,user_id}=payload;
+    if (action==='admin-set-password') {
+      const {password,password_confirmation}=payload;
+      if (typeof user_id!=='string'||!uuid.test(user_id) ||
+          (college_id!==null&&(typeof college_id!=='string'||!uuid.test(college_id)))) {
+        return reply(400,'Select a valid account.');
+      }
+      if (typeof password!=='string'||password.length<12||new TextEncoder().encode(password).length>72||
+          password.trim().length<12||password!==password_confirmation) {
+        return reply(400,'Enter matching passwords with at least 12 characters and at most 72 UTF-8 bytes.');
+      }
+      const access=await rpc('quiz_college_access',{});
+      if (!access.ok||(await access.json())?.platform_admin!==true) {
+        return reply(403,'A verified platform administrator is required.');
+      }
+      const identity=await fetch(base+'/auth/v1/user',{headers:caller});
+      if (!identity.ok) return reply(403,'Sign in again to verify your session.');
+      const actor=await identity.json();
+      if (!actor?.id||actor.id===user_id) return reply(403,'Use account security to change your own password.');
+
+      // Resolve the target through the same permissions as the Admin directories.
+      let targetRole = 'student';
+      const students=await rpc('quiz_platform_student_directory',{});
+      if (!students.ok) return reply(503,'The student directory could not be verified.');
+      const rows=await students.json();
+      const student=Array.isArray(rows)&&rows.some(row=>row.uid===user_id&&row.verified_student===true&&
+        (row.college_id??null)===college_id&&row.membership_active!==false);
+      if (!student) {
+        if (!college_id) return reply(404,'Eligible account not found.');
+        const list=await rpc('quiz_platform_manage',{p_action:'list'});
+        if (!list.ok) return reply(503,'The teacher directory could not be verified.');
+        const {teachers}=await list.json();
+        if (!Array.isArray(teachers)||!teachers.some(row=>row.user_id===user_id&&
+            row.college_id===college_id&&row.active===true)) return reply(404,'Eligible account not found.');
+        targetRole = 'teacher';
+      }
+      // A user can also have a teacher membership. Never reset a platform
+      // administrator through this directory workflow.
+      const protectedTarget=await fetch(base+'/rest/v1/quiz_platform_admins?select=user_id&user_id=eq.'+user_id,
+        {headers:elevated});
+      if (!protectedTarget.ok) return reply(503,'Account protection could not be verified.');
+      const protectedRows=await protectedTarget.json();
+      if (!Array.isArray(protectedRows)) return reply(503,'Account protection could not be verified.');
+      if (protectedRows.length) return reply(403,'Use account security for platform administrator accounts.');
+
+      const updated=await fetch(base+'/auth/v1/admin/users/'+user_id,{
+        method:'PUT',headers:elevated,body:JSON.stringify({password}),
+      });
+      if (!updated.ok) return reply(502,'The password was not changed. Check the password policy and retry.');
+      console.info(JSON.stringify({event:'admin_password_changed',actor_id:actor.id,target_id:user_id,target_role:targetRole}));
+      return reply(200,'Password updated.');
+    }
     if (typeof college_id!=='string'||typeof user_id!=='string'||!uuid.test(college_id)||!uuid.test(user_id)) {
       return reply(400,'Select a valid account and college.');
     }
