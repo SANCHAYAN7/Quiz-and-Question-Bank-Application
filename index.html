@@ -3344,16 +3344,42 @@ function collegeLogo(collegeName) {
     : '';
 }
 
+let portalNoticeRequest=0;
+
+function readPortalNotice(role) {
+  return supabase('/rest/v1/rpc/quiz_portal_notice',{
+    method:'POST',body:JSON.stringify({p_portal:role}),
+  },null);
+}
+
 async function refreshPortalNotice() {
   if(!portalRole)return;
+  const request=++portalNoticeRequest;
   const notice=document.querySelector('#portal-notice');
   try{
-    const message=await supabase('/rest/v1/rpc/quiz_portal_notice',{
-      method:'POST',body:JSON.stringify({p_portal:portalRole}),
-    },null);
-    notice.textContent=typeof message==='string'?message:'';
-    notice.hidden=!notice.textContent;
-  }catch {notice.hidden=true;}
+    const message=await readPortalNotice(portalRole);
+    if(request!==portalNoticeRequest)return;
+    const text=typeof message==='string'?message:'';
+    if(notice.textContent!==text)notice.textContent=text;
+    notice.hidden=!text;
+  }catch{
+    // Keep the last confirmed announcement during a temporary network failure.
+  }
+}
+
+function startPortalNoticeRefresh() {
+  if(!portalRole)return;
+  let lastChecked=-Infinity;
+  function check(){
+    if(document.hidden||performance.now()-lastChecked<2000)return;
+    lastChecked=performance.now();
+    void refreshPortalNotice();
+  }
+  check();
+  setInterval(check,30000);
+  window.addEventListener('focus',check);
+  window.addEventListener('online',check);
+  document.addEventListener('visibilitychange',check);
 }
 
 async function readSiteSettings() {
@@ -3441,22 +3467,33 @@ async function platformBackendView() {
   };
   for(const form of main.querySelectorAll('[data-portal-notice-form]')){
     const role=form.dataset.portalNoticeForm,input=form.elements.message,button=form.querySelector('button'),feedback=form.querySelector('[role="status"]');
-    void supabase('/rest/v1/rpc/quiz_portal_notice',{method:'POST',body:JSON.stringify({p_portal:role})},null).then(message=>{
+    void readPortalNotice(role).then(message=>{
       if(!form.isConnected)return;
       input.value=typeof message==='string'?message:'';
       input.disabled=button.disabled=false;
     }).catch(error=>{feedback.textContent=error.message;});
     form.onsubmit=async event=>{
       event.preventDefault();
-      button.disabled=true;
+      if(button.disabled)return;
+      button.disabled=input.disabled=true;
+      feedback.textContent='Saving announcement…';
       try{
-        await supabase('/rest/v1/rpc/quiz_platform_set_portal_notice',{
+        const saved=await supabase('/rest/v1/rpc/quiz_platform_set_portal_notice',{
           method:'POST',body:JSON.stringify({p_portal:role,p_message:input.value}),
         });
-        feedback.textContent='Announcement saved.';
+        input.value=typeof saved==='string'?saved:input.value;
         if(role===portalRole)void refreshPortalNotice();
+        try{
+          const published=await readPortalNotice(role);
+          const confirmed=typeof saved==='string'&&(published??'')===saved;
+          const name=role[0].toUpperCase()+role.slice(1);
+          feedback.textContent=confirmed ? (saved ? 'Announcement published on the '+name+' portal.' :
+            'Announcement removed from the '+name+' portal.') : 'Saved, but public display could not be confirmed. Refresh and check before retrying.';
+        }catch{
+          feedback.textContent='Saved, but public display could not be confirmed. Refresh and check before retrying.';
+        }
       }catch(error){feedback.textContent=error.message;}
-      finally{button.disabled=false;}
+      finally{button.disabled=input.disabled=false;}
     };
   }
   try {
@@ -6778,7 +6815,7 @@ if (hosted && !isQuiznexaDeviceSupported(navigator.userAgent,navigator.userAgent
   window.addEventListener('popstate',followQuizHistory);
   window.addEventListener('hashchange',followQuizHistory);
   startQuiznexa();
-  void refreshPortalNotice();
+  startPortalNoticeRefresh();
   void refreshSupportContact();
 
   function startQuiznexa() {
