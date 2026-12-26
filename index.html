@@ -442,6 +442,7 @@ function clearQuizSession() {
   sessionStorage.removeItem('quiznexa-refresh');
   sessionStorage.removeItem(studentPopupKey);
   sessionStorage.removeItem(scheduledAttemptKey);
+  paintPortalNotice();
 }
 
 function saveQuizSession(value, rotation = false) {
@@ -458,6 +459,7 @@ function saveQuizSession(value, rotation = false) {
   else sessionStorage.removeItem('quiznexa-refresh');
   if(rotation && previous && readinessToken===previous)readinessToken=authToken;
   if(rotation && headerStudent?.token===previous && headerStudent)headerStudent.token=authToken;
+  if(!rotation)paintPortalNotice();
 }
 
 function expiresSoon(token) {
@@ -592,6 +594,9 @@ async function load() {
     return;
   }
 
+  const noticeGeneration=authGeneration;
+  portalNoticeAuthorizedGeneration=-1;
+  paintPortalNotice();
   teacher = false;
   collegeTeacher = false;
   teacherColleges = [];
@@ -610,6 +615,7 @@ async function load() {
       platformAdmin = access?.platform_admin_enrolled === true;
       if (!platformAdmin) {clearQuizSession(); return;}
       teacherFactor = (account.factors||[]).find(factor=>factor.status==='verified'&&factor.factor_type==='totp')||null;
+      portalNoticeAuthorizedGeneration=noticeGeneration;
       return;
     }
     if (portalRole === 'admin') {clearQuizSession(); return;}
@@ -634,6 +640,7 @@ async function load() {
       teacherFactor=(account.factors||[]).find(factor=>factor.status==='verified'&&factor.factor_type==='totp')||null;
       if(!teacherFactor||tokenAal(authToken)!=='aal2')return;
     }
+    portalNoticeAuthorizedGeneration=noticeGeneration;
     if (!teacher || collegeTeacher) return;
     questions = await supabase(examQuestionPath);
 
@@ -3353,13 +3360,17 @@ function collegeLogo(collegeName) {
     : '';
 }
 
+let portalNoticeAuthorizedGeneration=-1;
 let portalNoticeRequest=0;
 let portalNoticeText='';
 let portalNoticeDismissal=null;
 
 function portalNoticeAccountKey() {
-  if(!portalRole||!authToken)return '';
-  if((platformAdmin||teacher)&&tokenAal(authToken)!=='aal2')return '';
+  if(!portalRole||!authToken||portalNoticeAuthorizedGeneration!==authGeneration)return '';
+  if(portalRole==='admin'&&!platformAdmin)return '';
+  if(portalRole==='teacher'&&(!teacher||platformAdmin))return '';
+  if(portalRole==='student'&&(teacher||platformAdmin))return '';
+  if((portalRole==='admin'||portalRole==='teacher')&&(!teacherFactor||tokenAal(authToken)!=='aal2'))return '';
   try{
     const payload=JSON.parse(atob(authToken.split('.')[1].replace(/-/g,'+').replace(/_/g,'/')));
     return typeof payload.sub==='string'&&payload.sub ? 'quiznexa-notice-read:'+portalRole+':'+payload.sub : '';

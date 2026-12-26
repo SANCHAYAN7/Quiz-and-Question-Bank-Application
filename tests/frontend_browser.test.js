@@ -14,7 +14,7 @@ const output=path.join(root,'site-output');
 const html=fs.readFileSync(path.join(output,'index.html'));
 const config=require('../vercel.json');
 const headers=Object.fromEntries(config.headers[0].headers.map(({key,value})=>[key,value]));
-const token='fixture.'+Buffer.from(JSON.stringify({aal:'aal2',exp:4102444800})).toString('base64url')+'.fixture';
+const makeToken=(role,aal='aal2')=>'fixture.'+Buffer.from(JSON.stringify({sub:'synthetic-'+role,aal,exp:4102444800})).toString('base64url')+'.fixture';
 const exam={
   id:'synthetic-schedule',title:'Synthetic scheduled exam',state:'upcoming',
   opens_at:'2099-06-01T08:00:00.000Z',closes_at:'2099-06-01T09:00:00.000Z',
@@ -34,7 +34,11 @@ function deferred(){
   return {promise,resolve};
 }
 
-async function fixture(t,role,handleSchedule,viewport={width:1280,height:900}){
+async function fixture(t,role,handleSchedule,viewport={width:1280,height:900},options={}){
+  // For role portal tests only, intercept the exact configured origin so that
+  // hostname routing is exercised. All requests remain locally fulfilled or blocked.
+  const siteOrigin=options.portal?'https://quiznexa-'+options.portal+'.vercel.app':origin;
+  const token=makeToken(role,options.aal);
   const context=await browser.newContext({serviceWorkers:'block',viewport});
   const unexpected=[],errors=[],calls=[];
   const cors={'access-control-allow-origin':'*','access-control-allow-methods':'GET,POST,OPTIONS',
@@ -42,27 +46,65 @@ async function fixture(t,role,handleSchedule,viewport={width:1280,height:900}){
   const json=(route,body,status=200)=>route.fulfill({status,headers:cors,contentType:'application/json',body:JSON.stringify(body)});
   await context.route('**/*',async route=>{
     const request=route.request(),url=new URL(request.url());
-    if(url.origin===origin&&url.pathname==='/')return route.fulfill({
+    if(url.origin===siteOrigin&&url.pathname==='/')return route.fulfill({
       status:200,headers,contentType:'text/html',body:html,
     });
-    if(url.origin===origin&&url.pathname==='/vendor/qrcode.min.js')return route.fulfill({
+    if(url.origin===siteOrigin&&url.pathname==='/vendor/qrcode.min.js')return route.fulfill({
       status:200,contentType:'application/javascript',body:fs.readFileSync(path.join(output,'vendor/qrcode.min.js')),
     });
     if(url.hostname==='challenges.cloudflare.com'&&url.pathname==='/turnstile/v0/api.js'){
       // Widget stub only; no CAPTCHA token is issued and no login is submitted.
       return route.fulfill({status:200,contentType:'application/javascript',
-        body:'window.turnstile={render:()=>1,remove(){},reset(){}};'});
+        body:options.mockSignIn?'window.turnstile={render:(node,opts)=>{opts.callback("synthetic-captcha");return 1;},remove(){},reset(){}};':'window.turnstile={render:()=>1,remove(){},reset(){}};'});
     }
     if(url.hostname.endsWith('.supabase.co')){
       if(request.method()==='OPTIONS')return route.fulfill({status:204,headers:cors});
-      if(url.pathname==='/auth/v1/user'&&role)return json(route,role==='teacher'?{
+      if(url.pathname==='/auth/v1/token'&&request.method()==='POST'&&options.mockSignIn){
+        const body=request.postDataJSON();
+        assert.equal(body.email,'synthetic123@quiznexa.ai');
+        assert.equal(body.password,'synthetic-password');
+        return json(route,{access_token:token,refresh_token:'synthetic-refresh'});
+      }
+      if(url.pathname==='/auth/v1/logout')return json(route,{});
+      if(url.pathname==='/auth/v1/factors/fixture-factor/challenge'&&options.mockMfa)return json(route,{id:'synthetic-challenge'});
+      if(url.pathname==='/auth/v1/factors/fixture-factor/verify'&&options.mockMfa){
+        assert.deepEqual(request.postDataJSON(),{challenge_id:'synthetic-challenge',code:'123456'});
+        return json(route,{access_token:makeToken(role),refresh_token:'synthetic-refresh'});
+      }
+      if(url.pathname==='/auth/v1/user'&&role){
+        if(options.beforeAccount)await options.beforeAccount();
+        // The Admin UI matches a configured email. Read it from the public
+        // build for the intercepted mock response; no actual account is used.
+        if(role==='admin')return json(route,{
+          email:html.toString().match(/const platformAdminEmail = '([^']+)'/)[1],
+          factors:[{id:'fixture-factor',status:'verified',factor_type:'totp'}],
+        });
+        return json(route,role==='teacher'?{
         email:'synthetic-teacher@example.invalid',email_confirmed_at:'2026-01-01',
         app_metadata:{},factors:[{id:'fixture-factor',status:'verified',factor_type:'totp'}],
       }:{email:'synthetic123@quiznexa.ai',app_metadata:{role:'student'}});
+      }
+      if(url.pathname==='/rest/v1/rpc/quiz_college_access'&&role==='admin')return json(route,{
+        platform_admin_enrolled:true,platform_admin:true,memberships:[],
+      });
+      if(url.pathname==='/rest/v1/rpc/quiz_platform_manage'&&role==='admin')return json(route,{colleges:[],teachers:[]});
+      if(url.pathname==='/rest/v1/rpc/quiz_portal_notice'&&options.notices){
+        const {p_portal}=request.postDataJSON();
+        assert.ok(['admin','teacher','student'].includes(p_portal));
+        assert.equal((await request.allHeaders()).authorization,undefined,'public notice should not use account token');
+        return json(route,options.notices[p_portal]||'');
+      }
+      if(url.pathname==='/rest/v1/rpc/quiz_platform_set_portal_notice'&&role==='admin'&&options.notices){
+        const {p_portal,p_message}=request.postDataJSON();
+        assert.ok(['admin','teacher','student'].includes(p_portal));
+        assert.equal((await request.allHeaders()).authorization,'Bearer '+token);
+        options.notices[p_portal]=p_message.trim();
+        return json(route,options.notices[p_portal]);
+      }
       if(url.pathname==='/rest/v1/rpc/quiz_college_access'&&role==='teacher')return json(route,{
         memberships:[{role:'teacher',college_id:'fixture-college',college_name:'Synthetic College'}],
       });
-      if(url.pathname==='/rest/v1/rpc/quiz_read_site_settings')return json(route,{exam_lead_minutes:5,exam_duration_minutes:60});
+      if(url.pathname==='/rest/v1/rpc/quiz_read_site_settings')return json(route,{support_email:'',exam_lead_minutes:5,exam_duration_minutes:60});
       if(url.pathname==='/rest/v1/rpc/quiz_my_header'&&role==='student')return json(route,{full_name:'Synthetic Student',class_roll:'123'});
       if(url.pathname==='/rest/v1/rpc/quiz_profile_photo'&&role==='student')return json(route,{});
       if(url.pathname==='/functions/v1/quiz-exams'&&role==='student'&&url.searchParams.get('action')==='profile-presence')return json(route,{});
@@ -72,10 +114,12 @@ async function fixture(t,role,handleSchedule,viewport={width:1280,height:900}){
         return handleSchedule(p_action,p_data,(body,status)=>json(route,body,status));
       }
     }
+    if(url.origin===siteOrigin&&url.pathname==='/quiz-api/quiz-exams'&&role==='student'&&
+       ['profile-login','profile-presence','profile-offline'].includes(url.searchParams.get('action')))return json(route,{});
     unexpected.push(url.origin+url.pathname);
     return route.abort('blockedbyclient');
   });
-  if(role)await context.addInitScript(value=>{sessionStorage.setItem('quiznexa-session',value);},token);
+  if(role&&options.seedSession!==false)await context.addInitScript(value=>{sessionStorage.setItem('quiznexa-session',value);},token);
   const page=await context.newPage();
   page.setDefaultTimeout(10000);
   page.on('pageerror',error=>errors.push(error.message));
@@ -84,7 +128,7 @@ async function fixture(t,role,handleSchedule,viewport={width:1280,height:900}){
     assert.deepEqual(unexpected,[],'unexpected requests were blocked');
     assert.deepEqual(errors,[],'uncaught browser errors');
   });
-  return {page,calls};
+  return {page,calls,siteOrigin};
 }
 
 async function textVisible(page,selector,text){
@@ -216,4 +260,68 @@ test('teacher scheduling validates dates and submits a synthetic CSV using IST',
     opens_at:exam.opens_at,closes_at:exam.closes_at,
     questions:[{subject:'Math',difficulty:'Easy',prompt:'2 + 2?',a:'2',b:'3',c:'4',d:'5',correct:3}],
   });
+});
+
+test('teacher notice waits for verified account and MFA on its actual portal',async t=>{
+  const held=deferred();
+  const notices={teacher:'Teacher synthetic notice'};
+  const {page,siteOrigin}=await fixture(t,'teacher',(_,__,reply)=>reply([]),undefined,{
+    portal:'teacher',notices,aal:'aal1',mockMfa:true,beforeAccount:()=>held.promise,
+  });
+  try{
+    await page.goto(siteOrigin+'/#/scheduled-exams');
+    // A public read may finish before account validation. The notice should
+    // stay hidden until the restored session passes both checks.
+    await page.waitForFunction(()=>portalNoticeText==='Teacher synthetic notice');
+    assert.equal(await page.locator('#portal-notice').isVisible(),false);
+  }finally{held.resolve();}
+  await page.getByRole('heading',{name:'Verify sign-in'}).waitFor();
+  assert.equal(await page.locator('#portal-notice').isVisible(),false);
+  await page.getByLabel('Authenticator code').fill('123456');
+  await page.getByRole('button',{name:'Verify code'}).click();
+  await textVisible(page,'#portal-notice','Teacher synthetic notice');
+});
+
+test('admin publishes student notice; student sees it after login and can close or mark it read',async t=>{
+  const notices={admin:'Admin synthetic notice',teacher:'Teacher synthetic notice',student:'First synthetic notice'};
+  const student=await fixture(t,'student',(_,__,reply)=>reply([]),{width:1024,height:768},{
+    portal:'student',notices,seedSession:false,mockSignIn:true,
+  });
+  const admin=await fixture(t,'admin',null,undefined,{portal:'admin',notices});
+  await student.page.clock.install();
+  await student.page.goto(student.siteOrigin+'/#/sign-in');
+  await student.page.getByRole('heading',{name:'Quiznexa Student sign in'}).waitFor();
+  await student.page.waitForFunction(()=>portalNoticeText==='First synthetic notice');
+  assert.equal(await student.page.locator('#portal-notice').isVisible(),false);
+  await student.page.getByLabel('Email').fill('synthetic123@quiznexa.ai');
+  await student.page.getByLabel('Password',{exact:true}).fill('synthetic-password');
+  await student.page.locator('#sign-in').getByRole('button',{name:'Sign in',exact:true}).click();
+  await student.page.waitForURL('**/#/system-check');
+  await textVisible(student.page,'#portal-notice','First synthetic notice');
+  await student.page.getByRole('button',{name:'Close announcement'}).click();
+  assert.equal(await student.page.locator('#portal-notice').isVisible(),false);
+
+  await admin.page.goto(admin.siteOrigin+'/#/platform-admin/backend');
+  await textVisible(admin.page,'#portal-notice','Admin synthetic notice');
+  const form=admin.page.locator('[data-portal-notice-form="student"]');
+  await form.getByLabel('Student portal').fill('Published synthetic notice');
+  await form.getByRole('button',{name:'Save announcement'}).click();
+  await textVisible(admin.page,'[data-portal-notice-form="student"] [role="status"]','Announcement published on the Student portal.');
+  assert.equal(notices.teacher,'Teacher synthetic notice');
+  await student.page.bringToFront();
+  await student.page.clock.fastForward(30000);
+  await textVisible(student.page,'#portal-notice','Published synthetic notice');
+  await student.page.getByRole('button',{name:'Mark as read'}).click();
+  assert.equal(await student.page.locator('#portal-notice').isVisible(),false);
+  await student.page.reload();
+  await student.page.waitForFunction(()=>portalNoticeText==='Published synthetic notice');
+  await student.page.waitForURL('**/#/system-check');
+  assert.equal(await student.page.locator('#portal-notice').isVisible(),false);
+  // A new published value must reopen the banner even after a read.
+  await form.getByLabel('Student portal').fill('Second synthetic notice');
+  await form.getByRole('button',{name:'Save announcement'}).click();
+  await textVisible(admin.page,'[data-portal-notice-form="student"] [role="status"]','Announcement published on the Student portal.');
+  await student.page.bringToFront();
+  await student.page.clock.fastForward(30000);
+  await textVisible(student.page,'#portal-notice','Second synthetic notice');
 });
