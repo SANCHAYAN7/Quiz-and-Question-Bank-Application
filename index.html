@@ -277,6 +277,10 @@ header nav button:last-child:not([aria-current=true]){border-color:transparent}
 .backend-console-link small{font-weight:400}
 #portal-notice{max-width:1100px;margin:16px auto 0;white-space:pre-wrap;overflow-wrap:anywhere}
 #portal-notice[hidden]{display:none}
+#portal-notice .notice-content{min-width:0}
+#portal-notice .notice-text{margin:.35rem 0 0}
+#portal-notice .notice-actions{display:flex;gap:.5rem;align-items:center;flex-wrap:wrap}
+#portal-notice .notice-close{font-size:1.35rem;line-height:1;min-height:44px;min-width:44px}
 
 #exam-device-panel { position:fixed; right:16px; top:105px; z-index:12; width:190px; border:1px solid #8294c455; border-radius:16px; background:#111e39; color:#f4f7ff; padding:14px; box-shadow:0 8px 24px #08132736; }
 #exam-device-panel[hidden] { display:none; }
@@ -324,7 +328,12 @@ header nav button:last-child:not([aria-current=true]){border-color:transparent}
   <button id="exam-device-sound" type="button">Play test sound</button>
   <p id="exam-device-sound-message" role="status"></p>
 </aside>
-<aside id="portal-notice" class="student-management-section" role="status" hidden></aside><main id="main" tabindex="-1"></main><footer class="actions" style="text-align:center;padding:0 16px 24px"><a id="portal-support-email" hidden>Contact support</a></footer><dialog id="editor" aria-labelledby="question-editor-title"></dialog>
+<aside id="portal-notice" class="student-management-section" aria-labelledby="portal-notice-title" hidden>
+  <div class="row spread">
+    <div class="notice-content"><strong id="portal-notice-title">Announcement</strong><p class="notice-text" data-notice-text role="status"></p></div>
+    <div class="notice-actions"><button type="button" data-notice-read>Mark as read</button><button type="button" class="notice-close" data-notice-close aria-label="Close announcement">×</button></div>
+  </div>
+</aside><main id="main" tabindex="-1"></main><footer class="actions" style="text-align:center;padding:0 16px 24px"><a id="portal-support-email" hidden>Contact support</a></footer><dialog id="editor" aria-labelledby="question-editor-title"></dialog>
 <svg id="student-watermark" aria-hidden="true" focusable="false" hidden>
   <defs>
     <pattern id="student-watermark-tiles" width="300" height="108" patternUnits="userSpaceOnUse" patternTransform="rotate(-24)">
@@ -433,6 +442,7 @@ function clearQuizSession() {
   sessionStorage.removeItem('quiznexa-refresh');
   sessionStorage.removeItem(studentPopupKey);
   sessionStorage.removeItem(scheduledAttemptKey);
+  paintPortalNotice();
 }
 
 function saveQuizSession(value, rotation = false) {
@@ -449,6 +459,7 @@ function saveQuizSession(value, rotation = false) {
   else sessionStorage.removeItem('quiznexa-refresh');
   if(rotation && previous && readinessToken===previous)readinessToken=authToken;
   if(rotation && headerStudent?.token===previous && headerStudent)headerStudent.token=authToken;
+  if(!rotation)paintPortalNotice();
 }
 
 function expiresSoon(token) {
@@ -583,6 +594,9 @@ async function load() {
     return;
   }
 
+  const noticeGeneration=authGeneration;
+  portalNoticeAuthorizedGeneration=-1;
+  paintPortalNotice();
   teacher = false;
   collegeTeacher = false;
   teacherColleges = [];
@@ -601,6 +615,7 @@ async function load() {
       platformAdmin = access?.platform_admin_enrolled === true;
       if (!platformAdmin) {clearQuizSession(); return;}
       teacherFactor = (account.factors||[]).find(factor=>factor.status==='verified'&&factor.factor_type==='totp')||null;
+      portalNoticeAuthorizedGeneration=noticeGeneration;
       return;
     }
     if (portalRole === 'admin') {clearQuizSession(); return;}
@@ -625,6 +640,7 @@ async function load() {
       teacherFactor=(account.factors||[]).find(factor=>factor.status==='verified'&&factor.factor_type==='totp')||null;
       if(!teacherFactor||tokenAal(authToken)!=='aal2')return;
     }
+    portalNoticeAuthorizedGeneration=noticeGeneration;
     if (!teacher || collegeTeacher) return;
     questions = await supabase(examQuestionPath);
 
@@ -3344,16 +3360,92 @@ function collegeLogo(collegeName) {
     : '';
 }
 
+let portalNoticeAuthorizedGeneration=-1;
+let portalNoticeRequest=0;
+let portalNoticeText='';
+let portalNoticeDismissal=null;
+
+function portalNoticeAccountKey() {
+  if(!portalRole||!authToken||portalNoticeAuthorizedGeneration!==authGeneration)return '';
+  if(portalRole==='admin'&&!platformAdmin)return '';
+  if(portalRole==='teacher'&&(!teacher||platformAdmin))return '';
+  if(portalRole==='student'&&(teacher||platformAdmin))return '';
+  if((portalRole==='admin'||portalRole==='teacher')&&(!teacherFactor||tokenAal(authToken)!=='aal2'))return '';
+  try{
+    const payload=JSON.parse(atob(authToken.split('.')[1].replace(/-/g,'+').replace(/_/g,'/')));
+    return typeof payload.sub==='string'&&payload.sub ? 'quiznexa-notice-read:'+portalRole+':'+payload.sub : '';
+  }catch{return '';}
+}
+
+function paintPortalNotice() {
+  const notice=document.querySelector('#portal-notice');
+  const key=portalNoticeAccountKey();
+  let read='';
+  if(key){
+    try{read=localStorage.getItem(key)||'';}catch{}
+  }
+  const dismissed=portalNoticeDismissal?.generation===authGeneration&&portalNoticeDismissal?.text===portalNoticeText;
+  const text=key&&portalNoticeText&&read!==portalNoticeText&&!dismissed?portalNoticeText:'';
+  const message=notice.querySelector('[data-notice-text]');
+  if(message.textContent!==text)message.textContent=text;
+  notice.hidden=!text;
+}
+
+function dismissPortalNotice(markRead) {
+  const key=portalNoticeAccountKey();
+  if(!key||!portalNoticeText)return;
+  portalNoticeDismissal={generation:authGeneration,text:portalNoticeText};
+  if(markRead){
+    try{localStorage.setItem(key,portalNoticeText);}catch{}
+  }
+  paintPortalNotice();
+  main.focus({preventScroll:true});
+}
+
+function readPortalNotice(role) {
+  return supabase('/rest/v1/rpc/quiz_portal_notice',{
+    method:'POST',body:JSON.stringify({p_portal:role}),
+  },null);
+}
+
 async function refreshPortalNotice() {
   if(!portalRole)return;
-  const notice=document.querySelector('#portal-notice');
+  const request=++portalNoticeRequest;
   try{
-    const message=await supabase('/rest/v1/rpc/quiz_portal_notice',{
-      method:'POST',body:JSON.stringify({p_portal:portalRole}),
-    },null);
-    notice.textContent=typeof message==='string'?message:'';
-    notice.hidden=!notice.textContent;
-  }catch {notice.hidden=true;}
+    const message=await readPortalNotice(portalRole);
+    if(request!==portalNoticeRequest)return;
+    const text=typeof message==='string'?message:'';
+    if(text!==portalNoticeText){
+      portalNoticeDismissal=null;
+      portalNoticeText=text;
+      const key=portalNoticeAccountKey();
+      if(key){
+        try{
+          if(localStorage.getItem(key)!==text)localStorage.removeItem(key);
+        }catch{}
+      }
+    }
+    paintPortalNotice();
+  }catch{
+    // Keep the last confirmed announcement during a temporary network failure.
+  }
+}
+
+function startPortalNoticeRefresh() {
+  if(!portalRole)return;
+  document.querySelector('[data-notice-close]').onclick=()=>dismissPortalNotice(false);
+  document.querySelector('[data-notice-read]').onclick=()=>dismissPortalNotice(true);
+  let lastChecked=-Infinity;
+  function check(){
+    if(document.hidden||performance.now()-lastChecked<2000)return;
+    lastChecked=performance.now();
+    void refreshPortalNotice();
+  }
+  check();
+  setInterval(check,30000);
+  window.addEventListener('focus',check);
+  window.addEventListener('online',check);
+  document.addEventListener('visibilitychange',check);
 }
 
 async function readSiteSettings() {
@@ -3401,7 +3493,7 @@ async function platformBackendView() {
         <label>Default exam duration (minutes) <input type="number" name="duration" min="1" max="180" required disabled></label>
         <label>Default opening delay (minutes) <input type="number" name="lead" min="1" max="1440" required disabled></label>
       </div><button class="primary" disabled>Save settings</button><p role="status"></p></form>
-      <h3 class="actions">Portal announcements</h3><p>These messages appear on the selected portal’s sign-in page and after login. Leave a message blank to remove it.</p>
+      <h3 class="actions">Portal announcements</h3><p>Announcements appear at the top of the selected portal after sign-in. Leave a message blank to remove it.</p>
       <div class="profile-form-fields">
         ${['admin','teacher','student'].map(role=>`<form data-portal-notice-form="${role}">
           <label>${role[0].toUpperCase()+role.slice(1)} portal <textarea name="message" rows="3" maxlength="500" disabled></textarea></label>
@@ -3441,22 +3533,33 @@ async function platformBackendView() {
   };
   for(const form of main.querySelectorAll('[data-portal-notice-form]')){
     const role=form.dataset.portalNoticeForm,input=form.elements.message,button=form.querySelector('button'),feedback=form.querySelector('[role="status"]');
-    void supabase('/rest/v1/rpc/quiz_portal_notice',{method:'POST',body:JSON.stringify({p_portal:role})},null).then(message=>{
+    void readPortalNotice(role).then(message=>{
       if(!form.isConnected)return;
       input.value=typeof message==='string'?message:'';
       input.disabled=button.disabled=false;
     }).catch(error=>{feedback.textContent=error.message;});
     form.onsubmit=async event=>{
       event.preventDefault();
-      button.disabled=true;
+      if(button.disabled)return;
+      button.disabled=input.disabled=true;
+      feedback.textContent='Saving announcement…';
       try{
-        await supabase('/rest/v1/rpc/quiz_platform_set_portal_notice',{
+        const saved=await supabase('/rest/v1/rpc/quiz_platform_set_portal_notice',{
           method:'POST',body:JSON.stringify({p_portal:role,p_message:input.value}),
         });
-        feedback.textContent='Announcement saved.';
+        input.value=typeof saved==='string'?saved:input.value;
         if(role===portalRole)void refreshPortalNotice();
+        try{
+          const published=await readPortalNotice(role);
+          const confirmed=typeof saved==='string'&&(published??'')===saved;
+          const name=role[0].toUpperCase()+role.slice(1);
+          feedback.textContent=confirmed ? (saved ? 'Announcement published on the '+name+' portal.' :
+            'Announcement removed from the '+name+' portal.') : 'Saved, but public display could not be confirmed. Refresh and check before retrying.';
+        }catch{
+          feedback.textContent='Saved, but public display could not be confirmed. Refresh and check before retrying.';
+        }
       }catch(error){feedback.textContent=error.message;}
-      finally{button.disabled=false;}
+      finally{button.disabled=input.disabled=false;}
     };
   }
   try {
@@ -5327,7 +5430,7 @@ function syncHeaderAccount() {
   }).catch(() => {});
 }
 
-function render(){syncKioskSession();const sessionButton=document.getElementById('header-session');sessionButton.hidden=!hosted;sessionButton.textContent=authToken?'Sign out':'Sign in';sessionButton.onclick=authToken?signOut:()=>route('Sign in');
+function render(){paintPortalNotice();syncKioskSession();const sessionButton=document.getElementById('header-session');sessionButton.hidden=!hosted;sessionButton.textContent=authToken?'Sign out':'Sign in';sessionButton.onclick=authToken?signOut:()=>route('Sign in');
 if (platformAdmin && authToken) {
   nav.replaceChildren();
   accountButton.hidden = true;
@@ -6778,7 +6881,7 @@ if (hosted && !isQuiznexaDeviceSupported(navigator.userAgent,navigator.userAgent
   window.addEventListener('popstate',followQuizHistory);
   window.addEventListener('hashchange',followQuizHistory);
   startQuiznexa();
-  void refreshPortalNotice();
+  startPortalNoticeRefresh();
   void refreshSupportContact();
 
   function startQuiznexa() {
