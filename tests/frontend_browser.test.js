@@ -217,3 +217,59 @@ test('teacher scheduling validates dates and submits a synthetic CSV using IST',
     questions:[{subject:'Math',difficulty:'Easy',prompt:'2 + 2?',a:'2',b:'3',c:'4',d:'5',correct:3}],
   });
 });
+
+test('student resumes saved answers, retries a failed recovered draft and submits the edited paper',async t=>{
+  const open={...exam,state:'open',started:true,manageable:false};
+  const attemptId='236a7a3c-8d02-4a2d-8ec9-d51498939b48';
+  const revision=Date.now();
+  const answers=[3,'Recovered written answer'];
+  let drafts=0;
+  const {page,calls}=await fixture(t,'student',(action,data,reply)=>{
+    if(action==='list')return reply([open]);
+    assert.equal(data.schedule_id,open.id);
+    assert.equal(data.attempt_id,attemptId);
+    if(action==='gate')return reply({ok:true});
+    if(action==='start')return reply({
+      questions:[{type:'mcq',marks:1,prompt:'Synthetic choice',a:'One',b:'Two',c:'Three',d:'Four'},
+        {type:'short',marks:2,prompt:'Synthetic written question'}],
+      set_label:'A',closes_at:'2099-06-01T09:00:00Z',server_time:'2099-06-01T08:00:00Z',
+    });
+    if(action==='draft')return ++drafts===1?reply({message:'Synthetic network failure'},503):reply({ok:true});
+    assert.equal(action,'submit');return reply({ok:true});
+  });
+  await page.goto(origin+'/#/scheduled-exams');
+  await page.waitForURL('**/#/system-check');
+  await page.evaluate(({id,attemptId,revision,answers})=>{
+    // Only synthetic browser state; camera/identity/monitoring are outside
+    // this test's scope. The actual scheduling, answer and RPC code runs.
+    readinessToken=authToken;
+    sessionStorage.setItem('quiznexa-scheduled-attempts',JSON.stringify({[id]:{attemptId,answers,index:1,draftRevision:revision}}));
+    startExamCamera=async()=>{examCamera={stream:{getTracks:()=>[]},video:document.createElement('video')};return true;};
+    startStudentExamMessages=()=>{};startExamMonitoring=()=>{};checkExamCamera=()=>{};
+    route('Scheduled exams',true);
+  },{id:open.id,attemptId,revision,answers});
+  await page.getByRole('button',{name:'Resume exam in this tab'}).click();
+  await page.getByLabel('4-digit exam code').fill('0427');
+  await page.getByRole('button',{name:'Resume exam',exact:true}).click();
+  const written=page.getByLabel('Write your answer');
+  await written.waitFor();
+  assert.equal(await written.inputValue(),answers[1]);
+  await page.waitForFunction(()=>session?.savedRevision===session?.draftRevision&&Number.isFinite(session?.savedRevision));
+  const recovered=calls.filter(c=>c.action==='draft');
+  assert.equal(recovered.length,2);
+  for(const {data} of recovered){assert.equal(data.revision,revision);assert.deepEqual(data.answers,answers);}
+  await written.fill('Edited written answer');
+  await page.getByRole('button',{name:'Previous question'}).click();
+  assert.equal(await page.locator('.option[aria-pressed=true]').textContent(),'CThree');
+  await page.locator('.option').nth(1).click();
+  await page.getByRole('button',{name:'Next question'}).click();
+  assert.equal(await written.inputValue(),'Edited written answer');
+  await page.waitForFunction(()=>session?.savedRevision===session?.draftRevision);
+  const latest=calls.filter(c=>c.action==='draft').at(-1).data;
+  assert.ok(latest.revision>revision);
+  assert.deepEqual(latest.answers,[2,'Edited written answer']);
+  await page.getByRole('button',{name:'Submit quiz'}).click();
+  await page.getByRole('heading',{name:'Exam submitted'}).waitFor();
+  assert.deepEqual(calls.find(c=>c.action==='submit').data.answers,[2,'Edited written answer']);
+  assert.equal(await page.evaluate(()=>sessionStorage.getItem('quiznexa-scheduled-attempts')),null);
+});
