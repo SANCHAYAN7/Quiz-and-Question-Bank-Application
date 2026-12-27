@@ -11,6 +11,7 @@ assert.ok(autosaveStart >= 0 && autosaveEnd > autosaveStart, 'scheduled autosave
 const delays = [];
 const context = {
   session:null,
+  main:{querySelector:()=>null},
   Date:{now:() => 10_000},
   Number,
   Math,

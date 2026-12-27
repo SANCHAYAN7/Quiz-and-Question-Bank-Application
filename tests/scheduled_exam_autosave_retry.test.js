@@ -12,6 +12,7 @@ const timers = [];
 let requests = 0;
 const context = {
   session:null,
+  main:{querySelector:()=>null},
   Date:{now:() => 10_000},
   Number,
   Math,
