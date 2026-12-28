@@ -184,6 +184,68 @@ test('teacher cancellation wins over an older in-flight automatic refresh',async
   assert.deepEqual(calls.map(c=>c.action),['list','list','cancel','list']);
 });
 
+test('late draft acceptance does not reopen results for an exam the teacher left',async t=>{
+  const second={...exam,id:'second-schedule',title:'Second synthetic exam'};
+  const accepting=deferred(),release=deferred();
+  const row={attempt_id:'fixture-draft',full_name:'Synthetic Draft',student_id:'D1',set_label:'Set 1',pending_draft:true,score:0,total:5};
+  const {page,calls}=await fixture(t,'teacher',async(action,data,reply)=>{
+    if(action==='list')return reply([exam,second]);
+    if(action==='results')return reply(data.schedule_id===exam.id?[row]:[]);
+    if(action==='submission')return reply({set:'Set 1',questions:[{type:'short',prompt:'Explain',marks:5}],answers:['Synthetic answer']});
+    if(action==='accept-draft'){
+      assert.deepEqual(data,{attempt_id:row.attempt_id});
+      accepting.resolve();await release.promise;return reply({ok:true});
+    }
+    throw Error('Unexpected action '+action);
+  });
+  await page.goto(origin+'/#/scheduled-exams');
+  const results=page.locator('[data-scheduled-results]');
+  await page.locator('[data-results="'+exam.id+'"]').click();
+  await results.getByRole('button',{name:'Review saved answers'}).click();
+  let response;
+  try{
+    await results.getByRole('button',{name:'Accept saved answers'}).click();
+    await accepting.promise;
+    await page.locator('[data-results="'+second.id+'"]').click();
+    await results.getByRole('heading',{name:second.title+' results'}).waitFor();
+    response=page.waitForResponse(r=>r.url().endsWith('/rpc/quiz_scheduled_exam')&&r.request().postDataJSON().p_action==='accept-draft');
+  }finally{release.resolve();}
+  await (await response).finished();
+  await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+  assert.equal(await results.getByRole('heading',{name:second.title+' results'}).count(),1);
+  assert.deepEqual(calls.filter(c=>c.action==='results').map(c=>c.data.schedule_id),[exam.id,second.id]);
+});
+
+test('teacher grading refresh preserves the current search, status filter and confirmation',async t=>{
+  let graded=false;
+  const row={attempt_id:'fixture-written',full_name:'Synthetic Written',student_id:'W1',set_label:'Set 1',needs_grading:true,score:0,total:5};
+  const other={...row,attempt_id:'fixture-other',full_name:'Other Student',student_id:'W2'};
+  const {page,calls}=await fixture(t,'teacher',(action,data,reply)=>{
+    if(action==='list')return reply([exam]);
+    if(action==='results')return reply([{...row,needs_grading:!graded,score:graded?4:0},other]);
+    if(action==='submission')return reply({set:'Set 1',questions:[{type:'short',prompt:'Explain',marks:5}],answers:['Synthetic answer'],grades:[null]});
+    if(action==='grade'){graded=true;return reply({score:4});}
+    throw Error('Unexpected action '+action);
+  });
+  await page.goto(origin+'/#/scheduled-exams');
+  const results=page.locator('[data-scheduled-results]');
+  await page.locator('[data-results="'+exam.id+'"]').click();
+  await results.getByLabel('Find a result').fill('Synthetic Written');
+  await results.getByLabel('Review status').selectOption('pending');
+  await results.getByRole('button',{name:'Mark answers'}).click();
+  await results.getByLabel('Marks awarded').fill('4');
+  await results.getByRole('button',{name:'Save marks'}).click();
+  await textVisible(page,'[data-scheduled-results] [role=status]','Marks saved: 4/5.');
+  assert.equal(await results.getByLabel('Find a result').inputValue(),'Synthetic Written');
+  assert.equal(await results.getByLabel('Review status').inputValue(),'pending');
+  await textVisible(page,'[data-result-count]','0 of 2 attempts');
+  await results.getByLabel('Review status').selectOption('graded');
+  await results.getByRole('button',{name:'View answers'}).waitFor();
+  assert.deepEqual(calls.filter(c=>c.action==='grade').map(c=>c.data),[
+    {attempt_id:row.attempt_id,grades:[4],case_results:[null]},
+  ]);
+});
+
 test('teacher scheduling validates dates and submits a synthetic CSV using IST',async t=>{
   let scheduled=false;
   const {page,calls}=await fixture(t,'teacher',(action,data,reply)=>{

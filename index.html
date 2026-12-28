@@ -6118,16 +6118,18 @@ async function showExpiredDraft(panel,row,onAccepted) {
       <button type="button" class="primary">Accept saved answers</button><p role="status"></p></section>`;
     const button=panel.querySelector('button');
     button.onclick=async()=>{
+      if(!panel.isConnected||button.disabled)return;
+      const status=panel.querySelector('[role="status"]');
       button.disabled=true;
+      status.textContent='Accepting saved answers…';
       try {
         await scheduledExamAction('accept-draft',{attempt_id:row.attempt_id});
-        await onAccepted();
+        if(panel.isConnected)await onAccepted('Saved answers accepted.');
       } catch(error) {
-        panel.querySelector('[role="status"]').textContent=error.message;
-        button.disabled=false;
+        if(panel.isConnected){status.textContent=error.message;button.disabled=false;}
       }
     };
-  } catch(error) {panel.textContent=error.message;}
+  } catch(error) {if(panel.isConnected)panel.textContent=error.message;}
 }
 
 async function showScheduledSubmission(panel,row,onSaved) {
@@ -6156,19 +6158,21 @@ async function showScheduledSubmission(panel,row,onSaved) {
     const form=panel.querySelector('form');
     form.onsubmit=async event=>{
       event.preventDefault();
-      if(!written)return;
+      if(!written||!form.isConnected)return;
       const status=form.querySelector('[role="status"]');
       const button=form.querySelector('button');
+      if(button.disabled)return;
       const fields=new FormData(form);
       const grades=data.questions.map((question,index)=>question.type==='mcq'||question.test_cases?.length?null:Number(fields.get('q'+index)));
       const caseResults=data.questions.map((question,index)=>question.test_cases?.map((_,caseIndex)=>fields.get('case-'+index+'-'+caseIndex)==='pass') ?? null);
       button.disabled=true;
+      status.textContent='Saving marks…';
       try{
         const saved=await scheduledExamAction('grade',{attempt_id:row.attempt_id,grades,case_results:caseResults});
         status.textContent='Marks saved: '+saved.score+'/'+row.total+'.';
-        if(panel.isConnected)void onSaved();
-      }catch(error){status.textContent=error.message;}
-      finally{button.disabled=false;}
+        if(panel.isConnected)await onSaved(status.textContent);
+      }catch(error){if(panel.isConnected)status.textContent=error.message;}
+      finally{if(form.isConnected)button.disabled=false;}
     };
     panel.scrollIntoView({block:'nearest'});
   }catch(error){if(panel.isConnected)panel.textContent=error.message;}
@@ -6553,7 +6557,8 @@ function scheduledExamsView() {
     await showResults(exam);
   };
 
-  async function showResults(exam) {
+  async function showResults(exam,previous={}) {
+    if(!resultsPanel.isConnected)return;
     const request=++resultsRequest;
     resultsPanel.innerHTML='<p role="status">Loading results…</p>';
     try {
@@ -6564,7 +6569,7 @@ function scheduledExamsView() {
         acc[stateOf(row)]++;
         return acc;
       },{draft:0,pending:0,graded:0});
-      resultsPanel.innerHTML=`<h2>${esc(exam.title)} results</h2><p>${totals.graded} graded · ${totals.pending} need grading · ${totals.draft} drafts to review</p>`+(rows.length?
+      resultsPanel.innerHTML=`<h2>${esc(exam.title)} results</h2>${previous.notice?'<p role="status">'+esc(previous.notice)+'</p>':''}<p>${totals.graded} graded · ${totals.pending} need grading · ${totals.draft} drafts to review</p>`+(rows.length?
         `<div class="profile-form-fields"><label>Find a result <input type="search" data-result-search placeholder="Student name or ID"></label>
           <label>Review status <select data-result-filter><option value="">All attempts</option><option value="draft">Drafts to review</option><option value="pending">Needs grading</option><option value="graded">Graded</option></select></label></div>
         <p class="muted" data-result-count aria-live="polite"></p>
@@ -6576,6 +6581,8 @@ function scheduledExamsView() {
         const table=resultsPanel.querySelector('[data-result-table]');
         const count=resultsPanel.querySelector('[data-result-count]');
         const download=resultsPanel.querySelector('[data-results-export]');
+        search.value=previous.term??'';
+        for(const option of filter.options)option.selected=option.value===(previous.filter??'');
         let visible=rows;
         function renderResults(){
           const term=search.value.trim().toLowerCase(),status=filter.value;
@@ -6605,11 +6612,17 @@ function scheduledExamsView() {
         const target=resultsPanel.querySelector('[data-scheduled-review]');
         const next=document.createElement('div');
         target.replaceChildren(next);
-        if(row?.pending_draft)void showExpiredDraft(next,row,()=>showResults(exam));
-        else if(row)void showScheduledSubmission(next,row,()=>showResults(exam));
+        const refreshReview=notice=>{
+          // A completed RPC belongs to this exact review, not a subsequently
+          // selected exam/student or a view cleared after authorization failed.
+          if(request!==resultsRequest||!next.isConnected)return;
+          return showResults(exam,{notice,term:search?.value,filter:resultsPanel.querySelector('[data-result-filter]')?.value});
+        };
+        if(row?.pending_draft)void showExpiredDraft(next,row,refreshReview);
+        else if(row)void showScheduledSubmission(next,row,refreshReview);
       };
     } catch(error) {
-      if(request===resultsRequest && resultsPanel.isConnected)resultsPanel.textContent=error.message;
+      if(request===resultsRequest && resultsPanel.isConnected)resultsPanel.textContent=(previous.notice?previous.notice+' Could not reload results: ':'')+error.message;
     }
   }
   void refresh();
