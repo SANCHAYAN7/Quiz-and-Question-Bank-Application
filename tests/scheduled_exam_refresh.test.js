@@ -9,7 +9,9 @@ const html=fs.readFileSync(path.join(__dirname,'..','index.html'),'utf8');
 const start=html.indexOf('function scheduledExamsView()');
 const end=html.indexOf('\nfunction scheduledExamJoin(',start);
 assert.ok(start>=0&&end>start);
-const source=html.slice(start,end);
+const reviewStart=html.indexOf('function scheduledCodingMarking(');
+const reviewEnd=html.indexOf('const studentExamRules',reviewStart);
+const source=html.slice(reviewStart,reviewEnd)+html.slice(start,end);
 const exam={
   id:'scheduled-1',title:'Synthetic exam',opens_at:'2026-12-23T02:00:00Z',
   closes_at:'2026-12-23T03:00:00Z',state:'upcoming',total:5,manageable:true,
@@ -19,7 +21,7 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
 function setup(teacher=false){
   const {document,window}=parseHTML('<html><body><main></main></body></html>');
   const main=document.querySelector('main');
-  const calls=[], pending=[], pendingResults=[], timers=new Map();
+  const calls=[], pending=[], pendingResults=[], pendingMutations=[], timers=new Map();
   let nextTimer=0;
   // Linkedom lacks form.elements and scrollIntoView. Supply only the browser APIs
   // used by the actual teacher schedule form; keep its event handlers intact.
@@ -32,14 +34,16 @@ function setup(teacher=false){
     document,main,teacher,teacherExamGuide:'',studentExamRules:'',teacherColleges:[],
     collegeTeacher:false,authToken:'synthetic-token',studentPopupKey:'popup',
     sessionStorage:{getItem:()=>null},
-    scheduledAttemptId:()=>null,esc:s=>String(s),route:()=>{},
+    scheduledAttemptId:()=>null,esc:s=>String(s),route:()=>{},keys:['a','b','c','d'],
     readSiteSettings:()=>Promise.reject(Error('Settings unavailable in fixture')),
-    FormData:class {},
+    FormData:class {constructor(form){this.form=form;}get(name){return this.form.querySelector('[name="'+name+'"]')?.value??null;}},
     scheduledExamAction:(action,data)=>{
       calls.push([action,data]);
       if(action==='list')return new Promise((resolve,reject)=>pending.push({resolve,reject}));
       if(action==='cancel')return Promise.resolve({ok:true});
       if(action==='results')return new Promise(resolve=>pendingResults.push(resolve));
+      if(action==='submission')return Promise.resolve({set:'Set 1',questions:[{type:'short',prompt:'Explain',marks:5}],answers:['Synthetic answer'],grades:[3]});
+      if(action==='accept-draft'||action==='grade')return new Promise((resolve,reject)=>pendingMutations.push({resolve,reject}));
       throw Error('Unexpected action: '+action);
     },
     setTimeout:fn=>{const id=++nextTimer;timers.set(id,fn);return id;},
@@ -55,7 +59,7 @@ function setup(teacher=false){
     timers.delete(id);return fn();
   }
   return {
-    main,calls,pending,pendingResults,timers,resolve,reject,poll,
+    main,calls,pending,pendingResults,pendingMutations,timers,resolve,reject,poll,
     list:main.querySelector('[data-scheduled-list]'),
     count:main.querySelector('[data-exam-count]'),
     next:main.querySelector('[data-next-exam]'),
@@ -203,4 +207,97 @@ test('authorization failure also discards teacher results still in flight',async
   view.pendingResults[0]([{full_name:'Synthetic result',student_id:'synthetic',score:1,total:1}]);
   await resultRequest;
   assert.equal(view.results.textContent,'','revoked result request must not reappear');
+});
+
+
+const draft={attempt_id:'draft-1',full_name:'Synthetic Draft',student_id:'D1',set_label:'Set 1',pending_draft:true,score:0,total:5};
+const written={...draft,attempt_id:'written-1',full_name:'Synthetic Written',pending_draft:false,needs_grading:true};
+const otherExam={...exam,id:'scheduled-2',title:'Other exam'};
+
+async function review(view,examId,row){
+  const target=view.list.querySelector('[data-results="'+examId+'"]');
+  const load=view.list.onclick({target});
+  view.pendingResults.at(-1)([row]);
+  await load;
+  view.results.onclick({target:view.results.querySelector('[data-review-attempt]')});
+  await flush();
+  return view.results.querySelector('[data-scheduled-review] div');
+}
+
+test('accepting a draft cannot reopen a different exam after the teacher switches',async()=>{
+  const view=setup(true);
+  view.resolve(0,[exam,otherExam]);await flush();
+  const panel=await review(view,exam.id,draft);
+  const accept=panel.querySelector('button').onclick();
+  assert.equal(view.pendingMutations.length,1);
+  await review(view,otherExam.id,written);
+  const count=view.pendingResults.length;
+  view.pendingMutations[0].resolve({ok:true});
+  await flush();
+  assert.equal(view.pendingResults.length,count,'obsolete acceptance must not start a results request');
+  await accept;
+  assert.match(view.results.textContent,/Other exam results/);
+  assert.match(view.results.textContent,/Synthetic Written/);
+});
+
+test('late acceptance cannot reload results after schedule access is revoked',async()=>{
+  const view=setup(true);
+  view.resolve(0,[exam]);await flush();
+  const panel=await review(view,exam.id,draft);
+  const accept=panel.querySelector('button').onclick();
+  const failure=view.poll();
+  view.reject(1,Object.assign(Error('Access denied'),{status:403}));
+  await failure;
+  const count=view.pendingResults.length;
+  view.pendingMutations[0].resolve({ok:true});
+  await flush();
+  assert.equal(view.pendingResults.length,count);
+  await accept;
+  assert.equal(view.results.textContent,'');
+});
+
+test('a pending draft acceptance cannot be sent twice',async()=>{
+  const view=setup(true);
+  view.resolve(0,[exam]);await flush();
+  const panel=await review(view,exam.id,draft);
+  const button=panel.querySelector('button');
+  const first=button.onclick();
+  const second=button.onclick();
+  assert.equal(view.pendingMutations.length,1);
+  view.pendingMutations[0].reject(Error('Temporary failure'));
+  await first;await second;
+  assert.equal(button.disabled,false);
+  assert.match(panel.textContent,/Temporary failure/);
+});
+
+test('a pending grade submission cannot be sent twice and failure allows retry',async()=>{
+  const view=setup(true);
+  view.resolve(0,[exam]);await flush();
+  const panel=await review(view,exam.id,written);
+  const form=panel.querySelector('form');
+  const first=form.onsubmit({preventDefault(){}});
+  const second=form.onsubmit({preventDefault(){}});
+  assert.equal(view.pendingMutations.length,1);
+  view.pendingMutations[0].reject(Error('Temporary failure'));
+  await first;await second;
+  assert.equal(form.querySelector('button').disabled,false);
+  assert.match(panel.textContent,/Temporary failure/);
+  const retry=form.onsubmit({preventDefault(){}});
+  assert.equal(view.pendingMutations.length,2);
+  view.pendingMutations[1].reject(Error('Retry failed'));await retry;
+});
+
+test('review refresh keeps the teacher\'s current student search',async()=>{
+  const view=setup(true);
+  view.resolve(0,[exam]);await flush();
+  const panel=await review(view,exam.id,written);
+  view.results.querySelector('[data-result-search]').value='Synthetic Written';
+  const save=panel.querySelector('form').onsubmit({preventDefault(){}});
+  view.pendingMutations[0].resolve({score:4});
+  await flush();
+  view.pendingResults.at(-1)([{...written,score:4,needs_grading:false},draft]);
+  await save;await flush();
+  assert.equal(view.results.querySelector('[data-result-search]').value,'Synthetic Written');
+  assert.match(view.results.textContent,/1 of 2 attempts/);
+  assert.doesNotMatch(view.results.textContent,/Synthetic Draft/);
 });
