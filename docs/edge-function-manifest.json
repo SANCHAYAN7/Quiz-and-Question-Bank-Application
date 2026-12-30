@@ -1,0 +1,10 @@
+{
+  "functions": [
+    {"slug": "quiz-college-password", "verify_jwt": true},
+    {"slug": "quiz-create-college-student", "verify_jwt": true},
+    {"slug": "quiz-csv-import", "verify_jwt": true},
+    {"slug": "quiz-exams", "verify_jwt": true},
+    {"slug": "quiz-invite-teacher", "verify_jwt": true},
+    {"slug": "quiz-password-request", "verify_jwt": false}
+  ]
+}
