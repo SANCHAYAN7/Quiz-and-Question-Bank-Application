@@ -85,3 +85,44 @@ PGOPTIONS='-c quiznexa.replay_fixture=isolated' PGPASSWORD=postgres psql -h 127.
 - These are strong application-schema and RPC results, **not a verified full Supabase replay**. The full Auth/Storage/Realtime configuration, platform-managed RLS event trigger, Vault, Edge Functions, data backfills and production migration-history identity still require a clean, private Supabase-stack rehearsal and review. The public repository must not receive recovered SQL with personal values or credential material.
 
 Next: complete the full private-stack comparison with platform-managed components present, review safe historical data omission/backfill and private migration storage strategy, then review a release procedure including backup/rollback before history reconciliation. Never mark unrelated versions applied, publish private history, bypass a failed deployment check, or promote an unverified build.
+
+## Edge Function deployment parity — 31 December 2026 (IST)
+
+Matching database fingerprints alone is not sufficient: the browser still invokes the legacy exam, CSV import and password reset Edge Functions, and the multi-college account management flows call three more. A read-only inventory of the live deployment revealed six active handlers, but main `c51f11b` tracks only three.
+
+| Function | Production version | Main source | Live JWT verification |
+|---|---:|---|---|
+| quiz-exams | 39 | Missing | Enabled |
+| quiz-csv-import | 10 | Missing | Enabled |
+| quiz-password-request | 6 | Missing | Disabled (public reset request) |
+| quiz-college-password | 1 | One comment-only difference | Enabled |
+| quiz-create-college-student | 2 | Exact byte match | Enabled |
+| quiz-invite-teacher | 2 | Exact byte match | Enabled |
+
+The live source of two missing handlers contains a hard-coded individual account identifier. Do not copy that source into this public repository. Recover all deployed source into an authorized private location, review literals and dependencies, preserve the existing role and MFA checks, and plan to make account identifiers private configuration with fail-closed behavior after testing. Do not copy runtime secrets, student data, credentials, or provider keys. Do not publish raw source downloads. The reset function intentionally accepts unauthenticated requests with server-side identity validation and rate limiting; do not change its JWT policy casually or apply that policy to authenticated endpoints.
+
+### Repeatable read-only check
+
+Create a private inventory of the six active functions using the official [Edge Function download tooling](https://supabase.com/docs/reference/cli/introduction#supabase-functions-download) or the authorized management API. Record the deployed `verify_jwt` value with the exact UTF-8 file names and contents. Do not include environment variables or table rows. The input format, illustrated with synthetic data, is:
+
+```json
+{"functions":[{"slug":"quiz-exams","verify_jwt":true,"files":[{"name":"index.ts","content":"// synthetic fixture only"}]}]}
+```
+
+Keep this inventory outside the repository in a restricted directory. From a reviewed checkout:
+
+```sh
+node scripts/check-edge-function-parity.mjs supabase/functions docs/edge-function-manifest.json /private/runtime-functions.json
+node --test tests/edge_function_parity.test.mjs
+```
+
+Exit 0 means exact source-file parity and the reviewed live JWT flags match; 1 means drift (missing/extra functions, changed/missing/extra files, or JWT mismatch); 2 means invalid inputs or unreadable paths. The checker rejects partial/duplicate snapshots and symlinked source dependencies; its output contains only reviewed manifest slugs and counts. It never executes recovered code, touches the network, publishes source, or changes any configuration. The manifest is **audit policy, not Supabase deployment configuration**. For future changes to entrypoints or JWT policy, review and update the manifest explicitly. This compares downloaded files, not runtime environment, dependency resolution, live authentication behavior or database equivalence.
+
+The actual production inventory failed this check for the three missing handlers and the one byte-level (comment-only) difference; all six expected JWT flags matched. No raw source or private account value is committed. The main and older live alias revisions all contain the three existing same-origin Vercel rewrites. Regression coverage now checks actual frontend proxy mapping and query preservation against those rewrites, but this does not test the live backend. See [Supabase function configuration](https://supabase.com/docs/guides/functions/function-configuration).
+
+### Release gates (in priority order)
+
+1. Establish a private, reviewable source for all six functions and the 44-version migration history. Existing staging has application tables and accounts and must not be reset; no new hosted project is authorized.
+2. Rehearse the full managed-platform stack in a fresh disposable local environment, with synthetic Auth/Storage/Vault and Edge configuration only. Require database fingerprint and Edge source/config parity, and negative authorization tests including cross-college reads, teacher MFA, unauthenticated reset rate limiting, scheduled start/resume/submit, grading, and the role-specific proxy paths.
+3. Review the private historical DML/backup/rollback strategy. No blind migration history repair or use of production data in rehearsals.
+4. Only after the genuine migration/check gate passes, verify main's intended SHA served by every role alias and run synthetic role smoke tests. Main build is READY but the three aliases still serve older commits; do not force promotion. Process #37 (draft recovery), #34 (monitoring), #38 (teacher review), #36 (announcements), and draft #35 only after evaluating their combined changes against then-current main.

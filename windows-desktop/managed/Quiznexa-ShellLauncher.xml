@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ShellLauncherConfiguration xmlns="http://schemas.microsoft.com/ShellLauncher/2018/Configuration"
+                            xmlns:V2="http://schemas.microsoft.com/ShellLauncher/2019/Configuration">
+  <Profiles>
+    <DefaultProfile>
+      <Shell Shell="%SystemRoot%\explorer.exe" />
+    </DefaultProfile>
+    <Profile Id="{29FB585F-7B31-4F1F-9A9B-DE55A19F01A2}" Name="Quiznexa desktop exam">
+      <Shell Shell="&quot;%ProgramFiles%\Quiznexa\Quiznexa-Exam-Browser-Windows-x64.exe&quot; --managed-shell"
+             V2:AppType="Desktop" V2:AllAppsFullScreen="true">
+        <DefaultAction Action="RestartShell" />
+      </Shell>
+    </Profile>
+  </Profiles>
+  <Configs>
+    <Config>
+      <Account Name=".\QuiznexaExam" />
+      <Profile Id="{29FB585F-7B31-4F1F-9A9B-DE55A19F01A2}" />
+    </Config>
+  </Configs>
+</ShellLauncherConfiguration>
