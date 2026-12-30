@@ -2,7 +2,7 @@
   "name": "quiznexa",
   "private": true,
   "scripts": {
-    "test": "node tests/scheduled_exam_resume.test.js && node tests/scheduled_exam_resume_flow.test.js && node tests/scheduled_exam_autosave.test.js && node tests/hosted_exam_exit.test.js && node tests/scheduled_exam_autosave_retry.test.js && node --test tests/scheduled_exam_start_recovery.test.js && node --test tests/scheduled_exam_refresh.test.js",
+    "test": "node tests/scheduled_exam_resume.test.js && node tests/scheduled_exam_resume_flow.test.js && node tests/scheduled_exam_autosave.test.js && node tests/hosted_exam_exit.test.js && node tests/scheduled_exam_autosave_retry.test.js && node --test tests/scheduled_exam_start_recovery.test.js && node --test tests/scheduled_exam_refresh.test.js && node --test tests/exam_monitoring_video.test.js",
     "test:browser": "node --test tests/frontend_browser.test.js",
     "build:static": "node -e \"require('node:child_process').execSync(require('./vercel.json').buildCommand,{stdio:'inherit'})\""
   },
