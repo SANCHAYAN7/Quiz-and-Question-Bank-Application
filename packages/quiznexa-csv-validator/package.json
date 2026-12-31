@@ -1,0 +1,25 @@
+{
+  "name": "@sanchayan7/quiznexa-csv-validator",
+  "version": "0.1.0",
+  "description": "Offline preflight validation for Quiznexa scheduled exam MCQ CSV imports.",
+  "main": "index.js",
+  "bin": {
+    "quiznexa-csv-validator": "cli.js"
+  },
+  "files": ["index.js", "cli.js", "README.md"],
+  "scripts": {
+    "test": "node test.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/SANCHAYAN7/Quiz-and-Question-Bank-Application.git",
+    "directory": "packages/quiznexa-csv-validator"
+  },
+  "publishConfig": {
+    "registry": "https://npm.pkg.github.com"
+  },
+  "license": "UNLICENSED"
+}
